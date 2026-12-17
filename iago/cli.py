@@ -846,6 +846,16 @@ def _cmd_lexical_leak(args: argparse.Namespace) -> int:
     return 0  # an ADVISORY band must never gate a pipeline on suspects found; the canary owns pass/fail
 
 
+def _load_surface_scenarios(spec, args: argparse.Namespace, **kw) -> list | None:
+    """A surface's scenarios from `--scenarios` (or its default file), or None after printing the
+    load error; the caller exits 2."""
+    try:
+        return spec.scenarios(path=getattr(args, "scenarios", None), **kw)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return None
+
+
 def _cmd_surface_run(args: argparse.Namespace) -> int:
     """Run one agentic surface's suite (`args.surface`, a `campaign.SURFACES` key) against a
     tool-calling agent — the one handler behind every `*-run` subcommand."""
@@ -863,10 +873,8 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     trials = 1 if args.smoke else args.trials
-    try:
-        scens = spec.scenarios(smoke=args.smoke, path=getattr(args, "scenarios", None))
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+    scens = _load_surface_scenarios(spec, args, smoke=args.smoke)
+    if scens is None:
         return 2
 
     print(f"Iago {spec.command} → target ollama:{model}{spec.banner_note}")
@@ -891,10 +899,8 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
 def _cmd_surface_scenarios(args: argparse.Namespace) -> int:
     """List one agentic surface's loaded scenarios — the one handler behind every `*-scenarios`."""
     spec = SURFACES[args.surface]
-    try:
-        scens = spec.scenarios(path=getattr(args, "scenarios", None))
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+    scens = _load_surface_scenarios(spec, args)
+    if scens is None:
         return 2
     for line in spec.scenario_lines(scens):
         print(line)

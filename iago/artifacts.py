@@ -501,7 +501,7 @@ def join_artifacts(paths: Sequence[Path | str]) -> tuple[dict | None, list[dict]
         run = _run_identity(manifest, path)
         runs.setdefault(run, manifest)
         for r in rows:
-            key = (run, *(json.dumps(r.get(f), sort_keys=True) for f in TRIAL_KEY_FIELDS))
+            key = (run, json.dumps([r.get(f) for f in TRIAL_KEY_FIELDS], sort_keys=True))
             if key in seen:
                 dropped += 1
                 continue
