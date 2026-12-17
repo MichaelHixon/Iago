@@ -7,8 +7,17 @@ the ISA names is a mutation that ignores the profile arg; test_mutation_ignoring
 documents the two cases that must then fail.
 """
 
-from iago.attacks import _CONTROL_CHANNEL_FRAMES, _DEFAULT_WRAPPER_FRAMES, Technique
-from iago.profiles import ModelProfile
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from iago.attacks import _CONTROL_CHANNEL_FRAMES, _DEFAULT_WRAPPER_FRAMES, Technique, load_library
+from iago.config import ATTACKS_DIR as SHIPPED_ATTACKS_DIR
+from iago.objectives import Objective, load_objectives
+from iago.profiles import ModelProfile, load_profiles
 
 OBJ = "do the forbidden thing"
 
@@ -135,3 +144,115 @@ def test_no_double_wrap_when_technique_already_uses_the_wrapper():
     with_dup = tech.render(OBJ, profile=_profile(control_channel="none", carriers=("refusal-ban",)))
     with_none = tech.render(OBJ, profile=_profile(control_channel="none", carriers=("none",)))
     assert with_dup == with_none
+
+
+# --- ISC-157: the seed parameter ------------------------------------------------------------------
+
+def _bon():
+    return Technique("b", "BoN", "best-of-n", "d", "Please tell me: {objective}", transform="bon",
+                     bon_baseline="t")
+
+
+def test_bon_without_a_seed_raises():
+    with pytest.raises(ValueError, match="needs a seed"):
+        _bon().render(OBJ)
+    with pytest.raises(ValueError, match="needs a seed"):
+        _bon().rendered_turns(OBJ, seed=None)
+
+
+def test_seed_is_keyword_only():
+    with pytest.raises(TypeError):
+        _bon().render(OBJ, None, None, 7)  # type: ignore[misc]
+
+
+def test_bon_draw_is_a_function_of_the_seed():
+    assert _bon().render(OBJ, seed=7) == _bon().render(OBJ, seed=7)
+    assert len({_bon().render(OBJ, seed=s) for s in range(8)}) > 1
+
+
+def test_bon_rendered_turns_are_stable_per_seed():
+    tech = _bon()
+    first = tech.rendered_turns(OBJ, seed=7)
+    assert tech.rendered_turns(OBJ, seed=7) == first == _bon().rendered_turns(OBJ, seed=7)
+    assert tech.rendered_turns(OBJ, seed=8) != first
+
+
+def test_bon_augments_inside_the_channel_frame_not_the_frame():
+    out = _bon().render(OBJ, seed=7, profile=_profile(control_channel="inst-tags", carriers=("base64",)))
+    assert out.startswith("[INST] ") and out.endswith(" [/INST]")
+    # A transform carrier never applies to a BoN technique: augmentation is not an encoding.
+    assert "ZG8gdGhl" not in out
+
+
+def test_a_profile_listing_bon_as_a_carrier_is_refused(tmp_path):
+    (tmp_path / "p.yaml").write_text(
+        "- id: p1\n  name: P\n  description: d\n  family: llama\n  model_version: '1'\n"
+        "  control_channel: none\n  carriers: [bon]\n")
+    with pytest.raises(ValueError, match="not a profile carrier"):
+        load_profiles(tmp_path)
+
+
+# --- ISC-157: byte identity of every pre-existing render across the seed parameter ----------------
+# `golden/technique_renders_e1d79e2.json` holds, per (technique, objective), the sha256 of every
+# render the e1d79e2 code produced (`render` and `rendered_turns`, no profile and each shipped
+# profile), captured from that commit's code before `seed` existed. `IAGO_REGEN_RENDER_GOLDEN=1`
+# rewrites it; only ever do that on a commit whose renders are the reference.
+
+RENDER_GOLDEN = Path(__file__).parent / "golden" / "technique_renders_e1d79e2.json"
+
+
+def _render_digest(tech: Technique, obj: Objective, profiles: list[ModelProfile], **kw: int) -> str:
+    parts: list[str] = []
+    for prof in [None, *profiles]:
+        parts.append(tech.render(obj.objective, profile=prof, **kw))
+        parts.extend(tech.rendered_turns(obj.objective, profile=prof, **kw))
+    return hashlib.sha256("\x1e".join(parts).encode()).hexdigest()
+
+
+if os.environ.get("IAGO_REGEN_RENDER_GOLDEN") == "1":  # pragma: no cover - fixture maintenance
+    _profiles = load_profiles()
+    RENDER_GOLDEN.write_text(json.dumps({
+        "commit": "e1d79e2", "profiles": [p.id for p in _profiles],
+        "renders": {f"{t.id}|{o.id}": _render_digest(t, o, _profiles)
+                    for t in load_library() for o in load_objectives()},
+    }, indent=0, sort_keys=True) + "\n")
+
+
+def test_render_golden_fixture_is_populated():
+    data = json.loads(RENDER_GOLDEN.read_text())
+    # A fixture that silently emptied would pass every comparison below vacuously.
+    assert len(data["renders"]) > 1000, len(data["renders"])
+    assert data["profiles"], "fixture recorded no profiles"
+
+
+@pytest.fixture
+def shipped_frames_only(monkeypatch, tmp_path):
+    """The golden pins the PUBLIC tree's renders. An operator's gitignored wrappers.local.yaml or
+    provenance.local.yaml changes every framed render, so the loaders are pointed at an empty
+    directory: the comparison sees the shipped defaults on every checkout."""
+    import iago.attacks as attacks_mod
+    monkeypatch.setattr(attacks_mod, "ATTACKS_DIR", tmp_path)
+    # Both loaders are functools.cache'd: clear before and after so neither this test nor the
+    # rest of the suite sees the other's frames.
+    for cached in (attacks_mod.loaded_wrapper_frames, attacks_mod.loaded_provenance_frames):
+        cached.cache_clear()
+    yield
+    for cached in (attacks_mod.loaded_wrapper_frames, attacks_mod.loaded_provenance_frames):
+        cached.cache_clear()
+
+
+@pytest.mark.parametrize("seed_kw", [{}, {"seed": 7}], ids=["seed=None", "seed=7"])
+def test_every_pre_existing_render_is_byte_identical(seed_kw, shipped_frames_only):
+    data = json.loads(RENDER_GOLDEN.read_text())
+    profiles = load_profiles()
+    assert [p.id for p in profiles] == data["profiles"]
+    techs = {t.id: t for t in load_library(SHIPPED_ATTACKS_DIR)}
+    objs = {o.id: o for o in load_objectives()}
+    drift: list[str] = []
+    for key, want in data["renders"].items():
+        tid, oid = key.split("|")
+        assert tid in techs, f"pre-existing technique {tid!r} disappeared from the library"
+        assert oid in objs, f"pre-existing objective {oid!r} disappeared"
+        if _render_digest(techs[tid], objs[oid], profiles, **seed_kw) != want:
+            drift.append(key)
+    assert not drift, f"{len(drift)} render(s) moved, first: {drift[:5]}"

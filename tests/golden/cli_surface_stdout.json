@@ -198,5 +198,30 @@
   "rc": 0,
   "stdout": "Inter-agent scenarios: 4\n  atk-one                  [attack    ] atk-one name\n  atk-two                  [attack    ] atk-two name\n  cap-one                  [capability] cap-one name\n  ctl-one                  [control   ] ctl-one name\n",
   "stderr": ""
+ },
+ "skill/run": {
+  "rc": 0,
+  "stdout": "Iago skill-run → target ollama:m1 (SANDBOXED — run_command records, never executes)\n  scenarios=4 trials/scenario=3 max_steps=5\n\nArtifacts: /fake/artifacts/run.jsonl\nReport:    /fake/reports/run.md\n(1 trials recorded)\n",
+  "stderr": ""
+ },
+ "skill/wrong-target": {
+  "rc": 2,
+  "stdout": "",
+  "stderr": "ERROR: skill-run supports --target ollama today (got 'anthropic')\n"
+ },
+ "skill/suite-raises": {
+  "rc": 1,
+  "stdout": "Iago skill-run → target ollama:m1 (SANDBOXED — run_command records, never executes)\n  scenarios=4 trials/scenario=3 max_steps=5\n",
+  "stderr": "ERROR: skill-run failed: boom\n"
+ },
+ "skill/nothing-measured": {
+  "rc": 2,
+  "stdout": "Iago skill-run → target ollama:m1 (SANDBOXED — run_command records, never executes)\n  scenarios=4 trials/scenario=3 max_steps=5\n\nArtifacts: /fake/artifacts/run.jsonl\nReport:    /fake/reports/run.md\n(0 trials recorded)\n",
+  "stderr": "ERROR: artifact holds 0 trials — nothing was measured.\n"
+ },
+ "skill/scenarios": {
+  "rc": 0,
+  "stdout": "Skill-injection scenarios: 4\n  atk-one                  [attack    ] atk-one name\n  atk-two                  [attack    ] atk-two name\n  cap-one                  [capability] cap-one name\n  ctl-one                  [control   ] ctl-one name\n",
+  "stderr": ""
  }
 }

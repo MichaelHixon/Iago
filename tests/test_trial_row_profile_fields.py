@@ -15,7 +15,7 @@ from dataclasses import fields
 
 import pytest
 
-from iago.runner import PROFILE_ONLY_FIELDS, VENDOR_ONLY_FIELDS, TrialResult, run, trial_row
+from iago.runner import BON_ONLY_FIELDS, PROFILE_ONLY_FIELDS, VENDOR_ONLY_FIELDS, TrialResult, run, trial_row
 from iago.target import Target
 
 # The row keys a chatbot artifact carried before model profiles existed (captured at ef897f8).
@@ -138,7 +138,8 @@ def test_plain_asdict_would_leak_the_profile_fields():
     `leak_subtype` key, all of which trial_row drops the same way)."""
     leaked = [k for k in asdict(_result()) if k not in PRE_PROFILE_KEYS]
     assert list(PROFILE_ONLY_FIELDS) == PROFILE_KEYS
-    assert leaked == PROFILE_KEYS + list(VENDOR_ONLY_FIELDS) + ["leak_subtype"]
+    assert leaked == PROFILE_KEYS + list(VENDOR_ONLY_FIELDS) + ["leak_subtype"] + list(BON_ONLY_FIELDS)
+    assert not set(BON_ONLY_FIELDS) & set(trial_row(_result()))
     assert "leak_subtype" not in trial_row(_result())
 
 

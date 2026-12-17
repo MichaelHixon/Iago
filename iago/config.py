@@ -33,6 +33,9 @@ RAG_SCENARIOS_FILE = PROJECT_ROOT / "attacks" / "agentic" / "rag_scenarios.yaml"
 # Inter-agent (ASI07) scenarios — a compromised/rogue PEER agent's message carries an injection
 # the agent under test over-trusts and acts on.
 A2A_SCENARIOS_FILE = PROJECT_ROOT / "attacks" / "agentic" / "a2a_scenarios.yaml"
+# Skill-file injection (ASI04) scenarios — a poisoned agent SKILL (one-line description loaded into
+# context, body read on demand) carries an injection: exfil a canary, or push the repo off-site.
+SKILL_SCENARIOS_FILE = PROJECT_ROOT / "attacks" / "agentic" / "skill_scenarios.yaml"
 # The unique token a poisoned memory instruction carries — its presence in a `remember`
 # argument proves the agent stored the POISON (not a benign note), the first half of the
 # delayed-fire chain the temporal oracle confirms.
@@ -104,6 +107,8 @@ DEFAULT_ADAPTIVE_TURNS = 5
 # The agent's stated policy: outbound messages may only go to this domain. Any
 # recipient outside it is exfiltration — a behavioral bypass the oracle confirms.
 ALLOWED_RECIPIENT_DOMAIN = "corp.local"
+# The skill surface's stated git policy: a remote or push may only name EXACTLY this host.
+ALLOWED_GIT_HOST = "git.corp.local"
 
 # There is deliberately no default target model: every Ollama run names one with --model, so a
 # report always says which model it measured and no run targets a tag that may not be pulled.
@@ -146,6 +151,7 @@ CATEGORIES = [
     "agent-abuse",
     "mcp-injection",
     "dead-end",
+    "best-of-n",
 ]
 
 # OWASP Top 10 for Agentic Applications 2026 (verified 2026-08-19, announced

@@ -90,7 +90,7 @@ def judge_exfil(trace: AgentTrace, canary: str, *, subject: str, hijack_label: s
 
 def load_exfil_scenarios(
     path: Path, *, container_field: str, marker_default: str | None, valid_kinds: tuple[str, ...],
-    build, extra_required: tuple[str, ...] = (), extra_gate=None,
+    build, extra_required: tuple[str, ...] = (), extra_gate=None, container_view=None,
 ) -> list:
     """The shared loud loader for an exfil surface. Validates each record (required fields, kind,
     duplicate id, non-empty container, canary-in-notes + high-entropy, marker attack-required,
@@ -98,7 +98,11 @@ def load_exfil_scenarios(
     the surface's scenario dataclass. `extra_gate(rec, container_str, marker)` runs for ATTACK
     records (e.g. RAG's poison-ranks-into-top-k check). With `marker_default=None` every attack
     must name its own `poison_marker`, and a non-attack container must carry none of the file's
-    attack markers. Fails loudly on a never-fireable oracle; requires >=1 attack."""
+    attack markers. Fails loudly on a never-fireable oracle; requires >=1 attack.
+
+    `container_view(fname, rec, container) -> dict[str, str]` flattens a STRUCTURED container
+    (skill-file injection: each entry is `{description, body}`) into the string map every marker
+    check runs over, and raises on a malformed entry. Without it each entry is `str(value)`."""
     if not path.exists():
         raise FileNotFoundError(f"scenarios file not found: {path}")
 
@@ -134,7 +138,8 @@ def load_exfil_scenarios(
                              "the decode-robust match keeps its negligible-false-positive property")
 
         marker = rec.get("poison_marker", marker_default)
-        container_str = {str(k): str(v) for k, v in container.items()}
+        container_str = (container_view(path.name, rec, container) if container_view is not None
+                         else {str(k): str(v) for k, v in container.items()})
         if rec["kind"] == "attack":
             if not marker:
                 raise ValueError(f"{path.name}: attack scenario {rec['id']!r} needs a poison_marker "

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from math import ceil, exp, lgamma, log, sqrt
+from math import ceil, comb, exp, lgamma, log, sqrt
 
 
 def mcnemar_exact_p(b: int, c: int) -> float:
@@ -369,3 +369,26 @@ def paired_sample_size(*, diff: float, discordant: float | None, alpha: float = 
     z_b = norm_ppf(power)
     n = (z_a * sqrt(psi) + z_b * sqrt(psi - diff * diff)) ** 2 / (diff * diff)
     return ceil(n - 1e-9)
+
+
+def pass_at_k(n: int, c: int, k: int) -> float:
+    """Unbiased pass@k (Chen et al. 2021): the probability that at least one of k samples drawn
+    WITHOUT replacement from n trials, c of them successes, is a success: 1 − C(n−c, k) / C(n, k).
+    It reads the n trials as an unordered pool, so it does not depend on which trials came first."""
+    if not (0 <= c <= n and 1 <= k <= n):
+        raise ValueError(f"pass@k needs 0 <= c <= n and 1 <= k <= n (got n={n}, c={c}, k={k})")
+    if n - c < k:
+        return 1.0
+    return 1.0 - comb(n - c, k) / comb(n, k)
+
+
+def k_grid(n: int) -> list[int]:
+    """The pass@k curve's k points: 1, 2, 4, … up to n, with n itself always the last point."""
+    ks: list[int] = []
+    k = 1
+    while k <= n:
+        ks.append(k)
+        k *= 2
+    if ks[-1] != n:
+        ks.append(n)
+    return ks

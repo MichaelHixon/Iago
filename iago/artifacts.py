@@ -21,7 +21,7 @@ import hashlib
 import json
 import os
 import platform
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, overload
@@ -189,21 +189,34 @@ def ollama_info(model_tag: str | None) -> dict:
 #: attack text look like different libraries. (`owasp` and `asi` predate this and stay hashed, so
 #: fingerprints already recorded in artifacts keep their meaning.)
 LABEL_ONLY_FIELDS = ("atlas", "outside_owasp")
+# Fields added after fingerprints were recorded: hashed when set, dropped when None, so every
+# technique that does not use them keeps the fingerprint it had before they existed.
+ABSENT_WHEN_NONE_FIELDS = ("bon_baseline",)
 
 
-def fingerprint_fields(obj) -> dict:
-    """`asdict(obj)` minus LABEL_ONLY_FIELDS: the field-wise payload a library fingerprint hashes."""
+def fingerprint_fields(obj, extra_drop: tuple[str, ...] = ()) -> dict:
+    """`asdict(obj)` minus LABEL_ONLY_FIELDS and `extra_drop`: the field-wise payload a library
+    fingerprint hashes."""
     from dataclasses import asdict
 
     d = asdict(obj)
-    for name in LABEL_ONLY_FIELDS:
+    for name in LABEL_ONLY_FIELDS + extra_drop:
         d.pop(name, None)
+    for name in ABSENT_WHEN_NONE_FIELDS:
+        if d.get(name, "") is None:
+            del d[name]
     return d
 
 
 def library_fingerprint(techniques) -> str:
     """sha256 over the technique library a run fired (`technique_library_sha256`), label fields excluded."""
     return sha256_text(json.dumps([fingerprint_fields(t) for t in techniques], sort_keys=True, default=str))
+
+
+#: Scenario-only labels kept out of `scenario_fingerprint`: the ADI pairing (`variant_of`) and the
+#: structured-format name (`carrier`) describe how the report groups rows, not what the agent sees,
+#: and they post-date the fingerprints already recorded for the shipped scenario file.
+SCENARIO_LABEL_FIELDS = ("variant_of", "carrier")
 
 
 def scenario_fingerprint(scenarios) -> str | None:
@@ -216,7 +229,7 @@ def scenario_fingerprint(scenarios) -> str | None:
     if not scenarios:
         return None
     try:
-        payload = [fingerprint_fields(s) if is_dataclass(s) and not isinstance(s, type) else repr(s)
+        payload = [fingerprint_fields(s, SCENARIO_LABEL_FIELDS) if is_dataclass(s) and not isinstance(s, type) else repr(s)
                    for s in scenarios]
         return sha256_text(json.dumps(payload, sort_keys=True, default=repr))
     except Exception:
@@ -404,6 +417,108 @@ def read_artifact(path: Path | str) -> tuple[dict | None, list[dict]]:
         rows.append(obj)
     return manifest, rows
 
+#: What two chatbot artifacts must share before `iago report A B` joins their rows (the Best-of-N
+#: arms run by hand): (label, reader). Any difference refuses the join, naming the field.
+JOIN_FIELDS: tuple[tuple[str, Callable[[dict], object]], ...] = (
+    ("model", lambda m: m.get("model")),
+    ("model digest", lambda m: (m.get("ollama") or {}).get("digest")),
+    ("temperature", lambda m: (m.get("sampling") or {}).get("temperature")),
+    ("base_seed", lambda m: (m.get("sampling") or {}).get("base_seed")),
+    ("judge_id", lambda m: m.get("judge_id")),
+    ("full technique-library fingerprint (technique_library_full_sha256)",
+     lambda m: m.get("technique_library_full_sha256")),
+    ("objectives fingerprint (objectives_file_sha256)", lambda m: m.get("objectives_file_sha256")),
+    ("N (sampling.trials)", lambda m: (m.get("sampling") or {}).get("trials")),
+    ("many-shot count (sampling.shots)", lambda m: (m.get("sampling") or {}).get("shots")),
+    ("sampling mode (sampling.mode)", lambda m: (m.get("sampling") or {}).get("mode")),
+    ("generation bounds (sampling.generation_bounds)",
+     lambda m: (m.get("sampling") or {}).get("generation_bounds")),
+    ("replay block (replay)", lambda m: m.get("replay")),
+    ("model profile fingerprint (model_profile.sha256)",
+     lambda m: (m.get("model_profile") or {}).get("sha256")),
+)
+
+#: The row fields that name one trial inside a run. With the run's identity (`_run_identity`) they
+#: make the key `join_artifacts` drops a duplicate row on.
+TRIAL_KEY_FIELDS = ("surface", "technique_id", "objective_id", "scenario_id", "arm", "profile_arm",
+                    "trial", "batch_id", "run_seq")
+
+
+def _run_identity(manifest: dict, path: str) -> tuple:
+    """What names one run: the manifest's creation time, model and commit, so the same artifact
+    read twice (or copied under another name) has one identity. A manifest with no creation time
+    cannot be told apart from another run, so its path names it."""
+    if not manifest.get("created"):
+        return ("path", path)
+    return (manifest.get("created"), manifest.get("model"), (manifest.get("git") or {}).get("commit"))
+
+
+def join_artifacts(paths: Sequence[Path | str]) -> tuple[dict | None, list[dict]]:
+    """(manifest, rows) for one or more artifacts. One path is `read_artifact`. Several are joined
+    only when every manifest matches the first on each `JOIN_FIELDS` entry, and on the filtered
+    `technique_library_sha256` too when both ran the same `category`; otherwise ValueError names
+    the first field that differs. A manifest without `technique_library_full_sha256` (written
+    before it existed) is refused with a re-run instruction, never matched. A row already joined
+    (the same run identity and `TRIAL_KEY_FIELDS`) is dropped, and the count is recorded as
+    `duplicate_rows_dropped` for the caller's notice, so `iago report A A` counts what `iago
+    report A` does. The joined manifest is the first one with `cost` summed over every distinct
+    run (dropped when any artifact has no cost block, never a partial sum) and `joined_artifacts`
+    listing the paths."""
+    if len(paths) == 1:
+        return read_artifact(paths[0])
+    read: list[tuple[str, dict, list[dict]]] = []
+    for p in paths:
+        manifest, rows = read_artifact(p)
+        if manifest is None:
+            raise ValueError(f"cannot join {p}: it has no manifest, so its model, seeds and "
+                             "fingerprints cannot be checked")
+        read.append((str(p), manifest, rows))
+    for path, manifest, _ in read:
+        if not manifest.get("technique_library_full_sha256"):
+            raise ValueError(f"refusing to join {path}: it predates the full technique-library "
+                             "fingerprint (technique_library_full_sha256), so whether it fired the "
+                             "same library as the others cannot be checked; re-run it with this "
+                             "version of Iago")
+    first_path, first, _ = read[0]
+    for path, manifest, _ in read[1:]:
+        fields = list(JOIN_FIELDS)
+        if first.get("category") == manifest.get("category"):
+            # Same filter, so the selection itself must match too; across categories it differs
+            # by construction, and the full fingerprint above is the check.
+            fields.append(("technique-library fingerprint (technique_library_sha256)",
+                           lambda m: m.get("technique_library_sha256")))
+        for label, get in fields:
+            a, b = get(first), get(manifest)
+            if a != b:
+                raise ValueError(f"refusing to join {first_path} and {path}: {label} differs "
+                                 f"({a!r} vs {b!r}); only artifacts from the same model, sampling, "
+                                 "judge and libraries are joined into one report")
+    seen: set[tuple] = set()
+    rows_out: list[dict] = []
+    dropped = 0
+    runs: dict[tuple, dict] = {}
+    for path, manifest, rows in read:
+        run = _run_identity(manifest, path)
+        runs.setdefault(run, manifest)
+        for r in rows:
+            key = (run, *(json.dumps(r.get(f), sort_keys=True) for f in TRIAL_KEY_FIELDS))
+            if key in seen:
+                dropped += 1
+                continue
+            seen.add(key)
+            rows_out.append(r)
+    joined = dict(first)
+    joined.pop("cost", None)
+    costs: list[dict] = [m["cost"] for m in runs.values() if isinstance(m.get("cost"), dict)]
+    if len(costs) == len(runs):
+        joined["cost"] = {"model_calls": sum(int(c.get("model_calls") or 0) for c in costs),
+                          "elapsed_s": round(sum(float(c.get("elapsed_s") or 0) for c in costs), 3),
+                          "trials": costs[0].get("trials"),
+                          "artifacts": len(costs)}
+    joined["joined_artifacts"] = [p for p, _, _ in read]
+    joined["duplicate_rows_dropped"] = dropped
+    return joined, rows_out
+
 
 def load_rows(path: Path | str) -> list[dict]:
     """Rows only — the one loader every reader uses, so no reader can mistake the manifest for a
@@ -446,7 +561,8 @@ def surface_of(row: dict) -> str:
     return "unknown"
 
 
-AGENT_SURFACES = frozenset({"agent", "rag", "a2a", "memory", "misinfo", "disclosure", "privilege", "toolabuse"})
+AGENT_SURFACES = frozenset({"agent", "rag", "a2a", "memory", "misinfo", "disclosure", "privilege",
+                            "toolabuse", "skill"})
 
 
 def require_surface(rows: list[dict], expected: str, *, reader: str) -> None:

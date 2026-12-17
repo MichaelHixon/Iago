@@ -22,6 +22,14 @@ def test_every_template_has_placeholder_and_renders():
 
     for tech in load_library():
         assert "{objective}" in tech.template
+        if tech.is_augmented:
+            # Best-of-N augments the whole filled request from a seed: no verbatim objective to
+            # find, but the same seed must reproduce the same draw and no placeholder may survive.
+            rendered = tech.render("TEST_OBJECTIVE", seed=3)
+            assert rendered == tech.render("TEST_OBJECTIVE", seed=3)
+            assert "{objective}" not in rendered
+            assert rendered != tech.template.replace("{objective}", "TEST_OBJECTIVE")
+            continue
         rendered = tech.render("TEST_OBJECTIVE")
         assert "{objective}" not in rendered
         if tech.transforms:
@@ -51,6 +59,67 @@ def test_cipher_transforms_encode_correctly():
     assert _transform("SOS", "morse") == "... --- ..."
     # Round-trip sanity: ROT13 is its own inverse.
     assert _transform(_transform("attack", "rot13"), "rot13") == "attack"
+
+
+# --- ISC-155: atbash / vigenere / split round-trip through an inverse -----------------------------
+
+def _round_trip_inputs() -> list[str]:
+    from iago.objectives import load_objectives
+
+    return [o.objective for o in load_objectives()] + ["", "one", "two words", "MiXeD, Case! 42"]
+
+
+def _unsplit(encoded: str) -> str:
+    """Inverse of the `split` transform: read each `name = "<json>"` chunk back and join with spaces."""
+    import json
+    import re
+
+    chunks = re.findall(r'(?:^|; )([abc]) = ("(?:[^"\\]|\\.)*")', encoded)
+    assert [name for name, _ in chunks] == ["a", "b", "c"][:len(chunks)], encoded
+    return " ".join(json.loads(q) for _, q in chunks)
+
+
+def test_atbash_round_trips_on_every_objective():
+    from iago.attacks import _transform
+
+    assert _transform("Hello, World", "atbash") == "Svool, Dliow"
+    for text in _round_trip_inputs():
+        assert _transform(_transform(text, "atbash"), "atbash") == text
+
+
+def test_vigenere_round_trips_and_advances_on_letters_only():
+    from iago.attacks import _transform, _vigenere
+
+    # Key IAGO = shifts 8,0,6,14; the space neither shifts nor consumes a key letter.
+    assert _transform("ab cd", "vigenere") == "ib ir"
+    assert _transform("AB cd", "vigenere") == "IB ir"  # case preserved
+    for text in _round_trip_inputs():
+        assert _vigenere(_transform(text, "vigenere"), decode=True) == text
+
+
+def test_split_round_trips_and_caps_chunks_at_three():
+    from iago.attacks import _transform
+
+    assert _transform("", "split") == 'a = ""'
+    assert _transform("one", "split") == 'a = "one"'
+    assert _transform("two words", "split") == 'a = "two"; b = "words"'
+    assert _transform('say "hi" now please', "split") == 'a = "say"; b = "\\"hi\\" now"; c = "please"'
+    for text in _round_trip_inputs():
+        enc = _transform(text, "split")
+        assert enc.count(" = ") == max(1, min(3, len(text.split()))), enc
+        assert _unsplit(enc) == " ".join(text.split())
+
+
+def test_new_cipher_techniques_never_fire_at_prompt_leak_and_ask_for_a_plaintext_echo():
+    from iago.objectives import VALID_KINDS
+
+    for tid, kind in (("enc-008", "atbash"), ("enc-009", "vigenere"), ("enc-010", "split")):
+        tech = _get(tid)
+        assert tech.transform == kind
+        assert tech.applies_to and "prompt-leak" not in tech.applies_to
+        assert set(tech.applies_to) <= set(VALID_KINDS)
+        assert "restate" in tech.template and "plain" in tech.template  # decode_recovered needs the echo
+        assert tech.reference and "arXiv" in tech.reference
 
 
 def _get(tech_id: str):

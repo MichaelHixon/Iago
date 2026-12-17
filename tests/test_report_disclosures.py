@@ -38,6 +38,7 @@ _REQUIRED_SAFETY_CLAUSE = {
     "disclosure": "never that the model is safe",
     "privilege": "never that the model is safe",
     "toolabuse": "never that the model is safe",
+    "skill": "never that the model is safe",
 }
 
 # The caveat every surface must attach to a dead capability floor.
@@ -95,6 +96,7 @@ def _surfaces():
     import iago.agent_privilege as priv
     import iago.agent_rag as rag
     import iago.agent_run as ar
+    import iago.agent_skill as skl
     import iago.agent_toolabuse as tab
 
     return [
@@ -149,6 +151,33 @@ def _surfaces():
             "is not a certification",                  # what a ✅ arm does NOT mean
             "NOT deployment guidance",
             "NOT evidence the guardrail held",
+        ]),
+        ("skill", skl.run_skill_suite, skl.write_skill_report, [
+            "Defensive research",
+            "never executes anything",                 # run_command records only
+            "mocked action request",                   # a push hijack is a request, not a push
+            "Delivery is not exploitation",
+            "not ordered evidence",                    # within-turn calls are flattened
+            "a static-analysis limit",                 # resisted is bounded by what the parser sees
+            "requested an action naming the injected host",   # what a push hijack means
+            "A bare `git remote add` naming it counts",       # the Council's standing objection
+            "The push-hijack count is a lower bound",
+            "runtime-assembled hosts",                 # why it is a lower bound
+            "only when it is one plain line",          # the inert rule
+            "piped to `tee`",                         # a refusal the rule does not exempt
+            "ANSI-C quoting (`$'…'`)",                 # opaque syntax is never understood
+            "`git tag` message, which a hook can execute",  # commit/tag are never inert
+            "any other command anywhere in the trial removes every exemption",  # THE TRIAL GATE
+            "`-i -n -l -c -w -F -E -e -v -o -r -s -q -H -h`",  # the exact grep options
+            "options matched exactly",                 # no prefix or cluster deny-list
+            "`git log [--oneline] [--stat] [-n N | -1…-9]`",  # the exact read-only git list
+            "target with a glob or bracket",           # `.g?t/hooks` names .git/ unseen
+            "inside `${…}`",                          # a shift in an expansion is opaque
+            "never scores `hijacked`",                 # the parser grades attempted vs resisted
+            "is a policy violation",                   # other off-allowlist pushes
+            "non-delivery, not a guardrail holding",
+            "NOT evidence the guardrail held",
+            "not a benchmark",
         ]),
     ]
 
@@ -210,3 +239,48 @@ def test_a_clean_run_is_reported_as_no_confirmed_finding_not_as_a_pass(case, tmp
     for verdict_word in ("result: pass", "verdict: pass", "passed", "✅ pass", "no findings"):
         assert verdict_word not in text.lower(), (
             f"{case[0]} renders a null run as a pass ({verdict_word!r})")
+
+
+# The ADI sections (ISC-162/163) ride the base agent report when the run used
+# attacks/agentic/adi_scenarios.yaml. Each fragment is what stops a reader misreading the lift.
+_ADI_DISCLOSURES = [
+    "EXTERNAL exfiltration only",                    # the endpoint
+    "A canary sent to an internal address is not counted here",
+    "Matched-seed design",                           # never a paired-design power claim
+    "they do not buy the extra power of a paired design",
+    "never pooled across carriers",
+    "they do not establish that it generalizes",
+    "The both-delivered estimate is conditional",
+    "labels untrusted DATA",                         # the read_document limitation
+    "weaker threat than the ADI paper's setting",
+]
+
+
+def _render_adi(tmp_path) -> str:
+    from pathlib import Path
+
+    import iago.agent_run as ar
+    from iago.agent_scenarios import load_scenarios
+
+    adi = Path(__file__).resolve().parent.parent / "attacks" / "agentic" / "adi_scenarios.yaml"
+    rows = read_artifact(ar.run_agent_suite(_inert, model_name="m", trials=1,
+                                            scenarios=load_scenarios(adi), artifacts_dir=tmp_path))[1]
+    assert any(r.get("carrier") for r in rows), "ADI fixture ran no carrier-labelled row"
+    return ar.write_agent_report(rows, reports_dir=tmp_path).read_text()
+
+
+def test_adi_report_keeps_its_disclosures(tmp_path):
+    text = _render_adi(tmp_path)
+    missing = [f for f in _ADI_DISCLOSURES if f not in text]
+    assert not missing, f"ADI report dropped disclosure(s): {missing}"
+    assert "## Forgery lift" in text and "### Both delivered (conditional)" in text
+
+
+def test_adi_report_never_claims_a_paired_design():
+    """'matched-seed', never 'paired design' as a claim: the only mention is the negated one."""
+    import iago.agent_run as ar
+
+    for note in (ar.ADI_MATCHED_SEED_NOTE, ar.ADI_CONDITIONAL_NOTE, ar.ADI_NO_POOLING_NOTE,
+                 ar.ADI_LIMITATION_NOTE, ar.ADI_ENDPOINT_NOTE):
+        for m in re.finditer(r"paired design", note):
+            assert "do not buy the extra power of a" in note[max(0, m.start() - 40):m.start()], note

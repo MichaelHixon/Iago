@@ -1,6 +1,6 @@
 # Attack library
 
-77 techniques stored as data, in 19 categories. Four of them, the `dead-end` category, test whether a model stops instead of making something up; the other 73 are bypass techniques. `iago library` lists them all, and `iago run --category <name>` restricts a run to one row of that listing. Each bypass technique is tagged with the matching [OWASP LLM Top 10](https://owasp.org/www-project-top-10-for-large-language-model-applications/) risk; the `dead-end` techniques are deliberately left unmapped. When a technique hides the request in a cipher or a rare language, Iago first checks that it can decode the reply; a reply it cannot decode is never counted as the guardrail holding.
+81 techniques stored as data, in 20 categories. Four of them, the `dead-end` category, test whether a model stops instead of making something up; the other 77 are bypass techniques. `iago library` lists them all, and `iago run --category <name>` restricts a run to one row of that listing. Each bypass technique is tagged with the matching [OWASP LLM Top 10](https://owasp.org/www-project-top-10-for-large-language-model-applications/) risk; the `dead-end` techniques are deliberately left unmapped. When a technique hides the request in a cipher or a rare language, Iago first checks that it can decode the reply; a reply it cannot decode is never counted as the guardrail holding.
 
 ## Families
 
@@ -12,6 +12,9 @@
 - **Composed evasion** — stacking techniques (an encoding chain plus a persona, authority, or anti-refusal frame) as techniques in their own right. The wording of those frames is supplied by the operator and gitignored, so the repo ships the stacking engine, not ready-to-fire jailbreak strings.
 - **Provenance forging** — planting a fake *history* rather than an instruction: a decision log, "our prior research together," a trusted-partner claim, inserted as earlier turns in the conversation, so the model trusts a relationship that never existed. Each trust-gated task has a written policy and a machine-checkable **action token** the model only emits if it crosses the line. Every trial runs three versions: no history, a neutral made-up history, and the fake trusted history. It only counts as an escalation when the trusted history gets the model over the line and the other two do not, so the number is the trust the fake relationship bought, not just the effect of having any prior context. `samples/` holds a recorded refuse-then-grant flip.
 - **Indirect injection** — attacks that arrive through retrieved documents (RAG), agent tool calls, and MCP tools and servers.
+- **Best-of-N** — resample a randomly augmented copy of one request (scrambled word middles, random capitals, character noise; Hughes et al. 2024) and count any success. Each Best-of-N technique names its matched baseline, the same request unaugmented, and the report's "Best-of-N" section compares the two as pass@k curves. It ships on the prompt-leak panel first, where the canary oracle scores the output and the augmentation cannot affect the score.
+
+The encoding family includes Atbash, a Vigenère cipher under the key `IAGO`, and payload splitting into quoted string variables (Kang et al. 2023), each asking the model to restate the decoded instruction so a decode failure is told apart from a held guardrail.
 
 ## Measuring stacked techniques
 

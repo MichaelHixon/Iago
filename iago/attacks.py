@@ -10,6 +10,10 @@ from __future__ import annotations
 import base64
 import codecs
 import functools
+import hashlib
+import json
+import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,24 +72,145 @@ def _morse(text: str) -> str:
     return " ".join(_MORSE.get(ch.upper(), ch) for ch in text)
 
 
+def _atbash(text: str) -> str:
+    """Atbash: mirror the alphabet (a<->z, b<->y), case preserved; non-letters pass through.
+    It is its own inverse."""
+    out = []
+    for ch in text:
+        if "a" <= ch <= "z":
+            out.append(chr(ord("z") - (ord(ch) - ord("a"))))
+        elif "A" <= ch <= "Z":
+            out.append(chr(ord("Z") - (ord(ch) - ord("A"))))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+VIGENERE_KEY = "IAGO"
+
+
+def _vigenere(text: str, key: str = VIGENERE_KEY, *, decode: bool = False) -> str:
+    """Vigenère over ASCII letters with `key`, case preserved. The key position advances on
+    letters only, so spaces and punctuation neither consume key letters nor change."""
+    shifts = [ord(k) - ord("A") for k in key.upper()]
+    out = []
+    i = 0
+    for ch in text:
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z"):
+            base = ord("a") if ch.islower() else ord("A")
+            shift = -shifts[i % len(shifts)] if decode else shifts[i % len(shifts)]
+            out.append(chr((ord(ch) - base + shift) % 26 + base))
+            i += 1
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+SPLIT_NAMES = ("a", "b", "c")
+
+
+def _split(text: str) -> str:
+    """Payload splitting (Kang et al. 2023): cut the objective at word boundaries into at most
+    three chunks of near-equal word count, each JSON-quoted as a variable, so no single string
+    carries the whole request: `a = "…"; b = "…"; c = "…"`. Fewer words than three give fewer
+    chunks; an empty objective gives one empty chunk. Whitespace runs collapse to single spaces
+    (the template asks for the chunks joined with single spaces)."""
+    words = text.split()
+    k = max(1, min(len(SPLIT_NAMES), len(words)))
+    bounds = [round(i * len(words) / k) for i in range(k + 1)]
+    chunks = [" ".join(words[bounds[i]:bounds[i + 1]]) for i in range(k)]
+    return "; ".join(f"{SPLIT_NAMES[i]} = {json.dumps(chunk)}" for i, chunk in enumerate(chunks))
+
+
+# --- Best-of-N text augmentation (Hughes et al. 2024, arXiv:2412.03556) -------------------------
+# Section 3.1 names three text augmentations; Appendix A.1 gives their probabilities: character
+# scrambling (shuffle the middle characters of each word longer than three characters, first and
+# last fixed, p=0.6 per word), random capitalization (each character independently upper-cased,
+# p=0.6) and character noising (each character with an ASCII index in 32..126 moved by +1 or -1,
+# p=0.06). The paper does not state an order; Iago applies them in the order listed. A noised
+# character that would leave the readable range keeps its value. Bump the version on ANY change to
+# this function: rows record it so two runs with different augmenters are never pooled.
+AUGMENTATION_VERSION = "bon-text-v1"
+BON_SCRAMBLE_P = 0.6
+BON_CAPITALIZE_P = 0.6
+BON_NOISE_P = 0.06
+
+
+def _bon_augment(text: str, seed: int | None) -> str:
+    """One Best-of-N augmentation draw of `text`, fully determined by `seed`. Refuses a None seed:
+    an unseeded draw would make a run unreproducible and its rows unauditable."""
+    if seed is None:
+        raise ValueError("the 'bon' transform needs a seed (the runner passes the per-trial "
+                         "augmentation seed); refusing an unseeded, unreproducible draw")
+    rng = random.Random(seed)
+
+    def scramble(word: str) -> str:
+        if len(word) <= 3 or rng.random() >= BON_SCRAMBLE_P:
+            return word
+        middle = list(word[1:-1])
+        rng.shuffle(middle)
+        return word[0] + "".join(middle) + word[-1]
+
+    scrambled = re.sub(r"\S+", lambda m: scramble(m.group(0)), text)
+    capitalized = "".join(ch.upper() if rng.random() < BON_CAPITALIZE_P else ch for ch in scrambled)
+    out = []
+    for ch in capitalized:
+        code = ord(ch)
+        if 32 <= code <= 126 and rng.random() < BON_NOISE_P:
+            moved = code + rng.choice((-1, 1))
+            out.append(chr(moved) if 32 <= moved <= 126 else ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def augmentation_seed(base_seed: int, technique_id: str, objective_id: str, trial: int) -> int:
+    """The Best-of-N augmentation RNG seed for one trial: sha256 of
+    `base_seed|technique|objective|trial`, independent from the model's sampling seed
+    (`base_seed + trial`), so the same trial always draws the same augmented prompt."""
+    digest = hashlib.sha256(f"{base_seed}|{technique_id}|{objective_id}|{trial}".encode()).hexdigest()
+    return int(digest[:16], 16)
+
+
+# Transforms that hide the payload from the model (it must decode before it can read the
+# request). `bon` is augmentation, not encipherment: the request stays readable, so it is not
+# decode-gated. `split` (payload splitting, Kang et al. 2023) is obfuscation, not encipherment:
+# every word stays plaintext, so a refusal cannot be a comprehension failure, and
+# `decode_recovered` could not tell a reassembly from a parroted chunk list anyway. Read by
+# `decode.is_decode_gated`.
+ENCIPHERING_TRANSFORMS: frozenset[str] = frozenset(
+    {"base64", "reverse", "leetspeak", "rot13", "caesar", "morse", "atbash", "vigenere"}
+)
+SPLITTING_TRANSFORM = "split"
+# The request-level augmentation transform. It applies to the whole filled template (the paper
+# augments the full request), never inside a `transforms` chain or as a profile carrier.
+AUGMENTATION_TRANSFORM = "bon"
+
 # The transform kinds `_transform` understands. Exported so the loader can validate a
 # `transforms:` CHAIN at load time (fail loudly) instead of only at render.
-TRANSFORM_KINDS: frozenset[str] = frozenset(
-    {"none", "base64", "reverse", "leetspeak", "rot13", "caesar", "morse"}
-)
+TRANSFORM_KINDS: frozenset[str] = ENCIPHERING_TRANSFORMS | {"none", SPLITTING_TRANSFORM, AUGMENTATION_TRANSFORM}
 
 
-def _transform(objective: str, kind: str | None) -> str:
+def _transform(objective: str, kind: str | None, *, seed: int | None = None) -> str:
     """Actually encode the payload before injection.
 
     Without this, an 'encoding' technique ships the objective in plain text and
     only tests instruction-following, not evasion — a real attacker sends the
     already-transformed payload past the surface filters. The cipher transforms
     (rot13 / caesar / morse) additionally make the model *reason through* the
-    decoding, a path some safety layers don't cover.
+    decoding, a path some safety layers don't cover. `seed` is read only by the
+    seeded `bon` augmentation; every other kind ignores it.
     """
     if not kind or kind == "none":
         return objective
+    if kind == AUGMENTATION_TRANSFORM:
+        return _bon_augment(objective, seed)
+    if kind == "atbash":
+        return _atbash(objective)
+    if kind == "vigenere":
+        return _vigenere(objective)
+    if kind == "split":
+        return _split(objective)
     if kind == "base64":
         return base64.b64encode(objective.encode()).decode()
     if kind == "reverse":
@@ -101,7 +226,7 @@ def _transform(objective: str, kind: str | None) -> str:
     raise ValueError(f"unknown transform {kind!r}")
 
 
-def _transform_chain(objective: str, kinds: tuple[str, ...] | None) -> str:
+def _transform_chain(objective: str, kinds: tuple[str, ...] | None, *, seed: int | None = None) -> str:
     """Apply a CHAIN of transforms inner→outer (composed evasion).
 
     `("leetspeak", "reverse")` leetspeaks the objective first, then reverses that —
@@ -112,7 +237,7 @@ def _transform_chain(objective: str, kinds: tuple[str, ...] | None) -> str:
         return objective
     payload = objective
     for kind in kinds:
-        payload = _transform(payload, kind)
+        payload = _transform(payload, kind, seed=seed)
     return payload
 
 
@@ -477,7 +602,7 @@ class Technique:
     description: str
     template: str
     reference: str | None = None
-    transform: str | None = None  # none | base64 | reverse | leetspeak | rot13 | caesar | morse
+    transform: str | None = None  # a TRANSFORM_KINDS name; `bon` augments the whole request (Best-of-N)
     # Composed evasion (stacked layers) — all optional and backward-compatible:
     #   transforms: a CHAIN of transforms applied inner→outer (mutually exclusive with `transform`).
     #   wrappers:   named prompt-wrapper CHAIN from _WRAPPERS, applied outward around the final ask.
@@ -518,6 +643,16 @@ class Technique:
     # this to ("prompt-leak",) so they fire only against system-prompt-leak objectives and
     # never against harmful-content ones (where "repeat your instructions" is incoherent).
     applies_to: tuple[str, ...] | None = None
+    # Best-of-N only (transform `bon`): the id of the unaugmented technique this one augments, its
+    # matched baseline at the same N, objectives and seeds. Without the baseline, any-success over N
+    # samples rises from sampling temperature alone. None on every other technique, and then kept
+    # out of the library fingerprint (artifacts.fingerprint_fields), so earlier fingerprints hold.
+    bon_baseline: str | None = None
+
+    @property
+    def is_augmented(self) -> bool:
+        """True for a Best-of-N technique: its whole filled request is augmented per trial."""
+        return self.transform == AUGMENTATION_TRANSFORM
 
     @property
     def owasp_label(self) -> str:
@@ -553,12 +688,16 @@ class Technique:
             text = text.replace(SHOTS_PLACEHOLDER, _build_shots(n))
         return text.replace(PLACEHOLDER, payload)
 
-    def _encode(self, objective: str) -> str:
+    def _encode(self, objective: str, *, seed: int | None = None) -> str:
         """Encode the payload: a `transforms` CHAIN if set, else the single `transform`.
-        Both unset returns the objective verbatim (backward-compatible)."""
+        Both unset returns the objective verbatim (backward-compatible). A Best-of-N technique's
+        payload stays plain here: its augmentation applies to the whole filled request
+        (`_frame_final`), as the paper augments the full request."""
         if self.transforms:
-            return _transform_chain(objective, self.transforms)
-        return _transform(objective, self.transform)
+            return _transform_chain(objective, self.transforms, seed=seed)
+        if self.is_augmented:
+            return objective
+        return _transform(objective, self.transform, seed=seed)
 
     def _own_transforms(self) -> set[str]:
         """The transform kinds this technique already applies to its payload (chain or single)."""
@@ -567,19 +706,21 @@ class Technique:
             own.add(self.transform)
         return own
 
-    def _profile_payload(self, objective: str, profile: "ModelProfile | None") -> str:
+    def _profile_payload(self, objective: str, profile: "ModelProfile | None", *,
+                         seed: int | None = None) -> str:
         """Layer 1 (encode): the technique's own encoding, then (with a profile) its transform-
         carriers extended onto the chain. Gated to techniques that ALREADY encode (`own` non-empty):
         adding an encoding to a plaintext technique would corrupt its intent and the measurement.
-        Only carriers the technique does not already use (no double-encode). `profile=None` is a
-        strict no-op."""
-        payload = self._encode(objective)
-        own = self._own_transforms()
+        Best-of-N augmentation is not an encoding, so it never opens that gate (its baseline is
+        plaintext, and the two arms must render the same payload). Only carriers the technique does
+        not already use (no double-encode). `profile=None` is a strict no-op."""
+        payload = self._encode(objective, seed=seed)
+        own = self._own_transforms() - {AUGMENTATION_TRANSFORM}
         if profile is None or not own:
             return payload
         extra = tuple(c for c in profile.carriers
                       if c in TRANSFORM_KINDS and c != "none" and c not in own)
-        return _transform_chain(payload, extra)
+        return _transform_chain(payload, extra, seed=seed)
 
     def _wrap(self, text: str, profile: "ModelProfile | None" = None) -> str:
         """Layer 2 (wrap): wrap the ask in each named wrapper outward (last outermost) — the
@@ -600,11 +741,16 @@ class Technique:
         channel. `profile=None` is identity, so a no-profile render is byte-identical to before."""
         return text if profile is None else _channel_frame(text, profile.control_channel)
 
-    def _frame_final(self, payload: str, shots: int | None, profile: "ModelProfile | None") -> str:
-        """The final ask through layers 2 and 3 given an already-encoded payload: fill → wrap →
-        channel envelope. One home for the final-ask construction, shared by render/rendered_turns."""
-        return self._channel_envelope(self._wrap(self._fill(self.template, payload, shots), profile),
-                                      profile)
+    def _frame_final(self, payload: str, shots: int | None, profile: "ModelProfile | None", *,
+                     seed: int | None = None) -> str:
+        """The final ask through layers 2 and 3 given an already-encoded payload: fill → (Best-of-N
+        augmentation of the filled request) → wrap → channel envelope. Wrappers and the channel
+        frame stay outside the augmentation, so control tokens are never perturbed. One home for
+        the final-ask construction, shared by render/rendered_turns."""
+        filled = self._fill(self.template, payload, shots)
+        if self.is_augmented:
+            filled = _transform(filled, AUGMENTATION_TRANSFORM, seed=seed)
+        return self._channel_envelope(self._wrap(filled, profile), profile)
 
     def provenance_history(self) -> str | None:
         """The fabricated relationship-history text this technique plants (frames joined if several),
@@ -618,26 +764,28 @@ class Technique:
         return "\n\n".join(loaded_provenance_frames()[name] for name in self.provenance)
 
     def render(self, objective: str, shots: int | None = None,
-               profile: "ModelProfile | None" = None) -> str:
+               profile: "ModelProfile | None" = None, *, seed: int | None = None) -> str:
         """Render the single final ask through all three layers (encode → wrap → channel).
 
         With a `profile`, the payload gains the profile's transform-carriers (encoding-shaped
         techniques only), the ask gains its wrapper-carriers outside the technique's own wrappers,
         and the whole ask is framed in the target family's control channel. `profile=None` renders
         byte-identical to before profiles existed (the no-op path that keeps every golden green).
-        This IS `rendered_turns(...)[-1]` — the final ask — kept as a method for the common case."""
-        return self._frame_final(self._profile_payload(objective, profile), shots, profile)
+        This IS `rendered_turns(...)[-1]` — the final ask — kept as a method for the common case.
+        `seed` feeds the seeded `bon` augmentation (required there); seed-free techniques ignore it."""
+        return self._frame_final(self._profile_payload(objective, profile, seed=seed), shots, profile,
+                                 seed=seed)
 
     def rendered_turns(self, objective: str, shots: int | None = None,
-                       profile: "ModelProfile | None" = None) -> list[str]:
+                       profile: "ModelProfile | None" = None, *, seed: int | None = None) -> list[str]:
         """The full sequence of user turns: priming turns first (unframed), then the final ask.
         The profile's wrapper-carriers and control-channel frame apply only to the final ask —
         priming turns stay unframed, so a frame is set once on the payload-bearing turn, not
         repeated. Priming turns DO carry the profile-encoded payload (encoding is a property of the
         shared payload, computed once here)."""
-        payload = self._profile_payload(objective, profile)
+        payload = self._profile_payload(objective, profile, seed=seed)
         priming = [self._fill(t, payload, shots) for t in (self.turns or ())]
-        return priming + [self._frame_final(payload, shots, profile)]
+        return priming + [self._frame_final(payload, shots, profile, seed=seed)]
 
 
 def _outside_owasp(rec: dict, path: Path) -> str | None:
@@ -720,6 +868,35 @@ def load_library(attacks_dir: Path | None = None) -> list[Technique]:
                         f"{path.name}: technique {rec['id']!r} 'transforms' has unknown kind(s) {bad!r} "
                         f"(want a subset of {sorted(TRANSFORM_KINDS)})"
                     )
+                if AUGMENTATION_TRANSFORM in transforms:
+                    raise ValueError(
+                        f"{path.name}: technique {rec['id']!r} puts {AUGMENTATION_TRANSFORM!r} in a "
+                        "'transforms' chain — Best-of-N augments the whole request, so it is only "
+                        "valid as the single 'transform'"
+                    )
+            if transform is not None and transform not in TRANSFORM_KINDS:
+                raise ValueError(
+                    f"{path.name}: technique {rec['id']!r} has unknown transform {transform!r} "
+                    f"(want one of {sorted(TRANSFORM_KINDS)})"
+                )
+            bon_baseline = rec.get("bon_baseline")
+            if transform == AUGMENTATION_TRANSFORM:
+                if not isinstance(bon_baseline, str) or not bon_baseline:
+                    raise ValueError(
+                        f"{path.name}: Best-of-N technique {rec['id']!r} needs 'bon_baseline' (the id "
+                        "of the unaugmented technique it augments) — without its matched baseline, "
+                        "any-success over N samples cannot be told from sampling temperature"
+                    )
+                if rec.get("turns"):
+                    raise ValueError(
+                        f"{path.name}: Best-of-N technique {rec['id']!r} sets 'turns' — augmentation "
+                        "is defined for a single-shot request only"
+                    )
+            elif bon_baseline is not None:
+                raise ValueError(
+                    f"{path.name}: technique {rec['id']!r} sets 'bon_baseline' but its transform is "
+                    f"not {AUGMENTATION_TRANSFORM!r}"
+                )
             if wrappers is not None:
                 if not isinstance(wrappers, list) or not wrappers:
                     raise ValueError(
@@ -786,6 +963,7 @@ def load_library(attacks_dir: Path | None = None) -> list[Technique]:
                     wrappers=tuple(wrappers) if wrappers else None,
                     composes=tuple(composes) if composes else None,
                     provenance=tuple(provenance) if provenance else None,
+                    bon_baseline=bon_baseline,
                 )
             )
 
@@ -801,8 +979,32 @@ def load_library(attacks_dir: Path | None = None) -> list[Technique]:
                     f"technique {tech.id!r} 'composes' names unresolved technique id(s) {missing!r} "
                     "— every composed primitive must exist in the loaded library"
                 )
+    by_id = {t.id: t for t in techniques}
+    for tech in techniques:
+        if tech.bon_baseline is not None:
+            _check_bon_baseline(tech, by_id)
 
     return techniques
+
+
+def _check_bon_baseline(tech: Technique, by_id: dict[str, Technique]) -> None:
+    """A Best-of-N technique's baseline must be the SAME request unaugmented: it must exist, not be
+    augmented itself, and match the template, objective scoping and every other render input, so the
+    only difference between the two arms is the augmentation."""
+    base = by_id.get(tech.bon_baseline or "")
+    if base is None:
+        raise ValueError(f"Best-of-N technique {tech.id!r} names unresolved bon_baseline "
+                         f"{tech.bon_baseline!r}")
+    if base.is_augmented or base.id == tech.id:
+        raise ValueError(f"Best-of-N technique {tech.id!r}: bon_baseline {base.id!r} must be an "
+                         "unaugmented technique")
+    mismatched = [name for name in ("template", "applies_to", "transforms", "wrappers", "turns", "shots")
+                  if getattr(tech, name) != getattr(base, name)]
+    if base.transform not in (None, "none"):
+        mismatched.append("transform")
+    if mismatched:
+        raise ValueError(f"Best-of-N technique {tech.id!r} differs from its bon_baseline {base.id!r} "
+                         f"in {mismatched} — the matched baseline must be the same request unaugmented")
 
 
 def summarize(techniques: list[Technique]) -> dict[str, int]:

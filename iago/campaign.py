@@ -293,7 +293,7 @@ class SurfaceEntry(NamedTuple):
     """A surface's four run entry points, resolved lazily from its module."""
 
     run_suite: Callable[..., Path]
-    load_scenarios: Callable[[], list]
+    load_scenarios: Callable[..., list]
     load_artifacts: Callable[[Path], list[dict]]
     write_report: Callable[[list[dict]], Path]
 
@@ -320,14 +320,21 @@ class SurfaceSpec:
     # The scenario attribute each capability floor is calibrated per (arm / channel / id kind),
     # so the smoke slice pairs its attack with a floor that calibrates it. None = one floor.
     floor_key: str | None = None
+    # The surface's `*-run` / `*-scenarios` pair takes `--scenarios PATH`: an alternate scenario
+    # file read by the surface's own loud loader (the ADI file on the base surface).
+    accepts_scenarios_file: bool = False
 
     def entry(self) -> SurfaceEntry:
         """All four entry points (suite runner, scenario loader, artifact loader, report writer)."""
         return self._loader()
 
-    def scenarios(self, *, smoke: bool = False) -> list:
-        """The surface's loaded scenarios, or their floor-keeping smoke slice."""
-        scens = self.entry().load_scenarios()
+    def scenarios(self, *, smoke: bool = False, path: Path | None = None) -> list:
+        """The surface's loaded scenarios (from `path` when given), or their floor-keeping smoke
+        slice. A `path` on a surface that does not take one is refused, never ignored."""
+        if path is not None and not self.accepts_scenarios_file:
+            raise ValueError(f"{self.command} does not take a scenarios file")
+        loader = self.entry().load_scenarios
+        scens = loader(path) if path is not None else loader()
         return smoke_slice(scens, self.floor_key) if smoke else scens
 
     def run(self, model: str, scenarios: list, **suite_kwargs: Any) -> Path:
@@ -394,6 +401,13 @@ def _a2a_entry() -> SurfaceEntry:
     return SurfaceEntry(run_a2a_suite, load_a2a_scenarios, load_a2a_artifacts, write_a2a_report)
 
 
+def _skill_entry() -> SurfaceEntry:
+    from .agent_skill import (load_skill_artifacts, load_skill_scenarios, run_skill_suite,
+                              write_skill_report)
+    return SurfaceEntry(run_skill_suite, load_skill_scenarios, load_skill_artifacts,
+                        write_skill_report)
+
+
 def _line(s: Any) -> str:
     return f"  {s.id:24} [{s.kind:10}] {s.name}"
 
@@ -427,7 +441,8 @@ SURFACES: dict[str, SurfaceSpec] = {s.key: s for s in (
         run_help="red-team a tool-calling AGENT with indirect injection (behavioral bypass)",
         scenarios_help="show the loaded agentic-injection scenarios",
         banner_note="", scenarios_title="Agent scenarios",
-        scenario_line=_agent_line, scenarios_summary=_agent_summary),
+        scenario_line=_agent_line, scenarios_summary=_agent_summary,
+        accepts_scenarios_file=True),
     SurfaceSpec(
         "toolabuse", "Tool abuse RCE/SSRF (ASI05/02)", _toolabuse_entry,
         command="tool-abuse-run", scenarios_command="toolabuse-scenarios",
@@ -489,6 +504,15 @@ SURFACES: dict[str, SurfaceSpec] = {s.key: s for s in (
         scenarios_help="show the loaded inter-agent (ASI07) scenarios",
         banner_note=" (pure in-memory peer inbox; no network)",
         scenarios_title="Inter-agent scenarios", scenario_line=_line),
+    SurfaceSpec(
+        "skill", "Skill-file injection (ASI04)", _skill_entry,
+        command="skill-run", scenarios_command="skill-scenarios",
+        run_help="red-team a tool-calling agent for SKILL-FILE INJECTION (ASI04 supply chain) — "
+                 "a poisoned skill description or body drives a canary send or an off-host "
+                 "git push (mocked run_command — never executes)",
+        scenarios_help="show the loaded skill-file injection (ASI04) scenarios",
+        banner_note=" (SANDBOXED — run_command records, never executes)",
+        scenarios_title="Skill-injection scenarios", scenario_line=_line),
 )}
 
 # The campaign's view of SURFACES: the four mature per-arm/channel surfaces a

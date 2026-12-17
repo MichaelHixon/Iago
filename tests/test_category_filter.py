@@ -264,3 +264,70 @@ def test_cmd_defense_delta_writes_a_report_with_the_raw_arm_as_raw(tmp_path, mon
     report = next((tmp_path / "reports").glob("delta_*.md")).read_text()
     assert "- **Raw target:** `fake:model`" in report
     assert "- **Guarded target:** `guarded:model`" in report
+
+
+# --- A Best-of-N selection brings its matched baseline into the same run --------------------------
+
+def _trial_keys(rows, tid):
+    return sorted((r["objective_id"], r["trial"], r["seed"]) for r in rows if r["technique_id"] == tid)
+
+
+@pytest.mark.parametrize("limits", [
+    {"category": "best-of-n"},                                              # --category best-of-n
+    {"category": "best-of-n", "technique_limit": 1},                        # --limit-techniques
+    {"category": "best-of-n", "technique_limit": 1, "objective_limit": 1},  # --smoke --category
+])
+def test_a_best_of_n_selection_runs_its_baseline_in_the_same_artifact(tmp_path, limits):
+    """Revert check: dropping the baseline addition in `run` leaves only bon-001 rows, so the
+    pe-002 key set is empty and the report's section says no curve is computed."""
+    from iago.report import build_report
+
+    manifest, rows = read_artifact(run(_T(), trials=2, artifacts_dir=tmp_path,
+                                       determinism_check=False, **limits))
+    bon, base = _trial_keys(rows, "bon-001"), _trial_keys(rows, "pe-002")
+    assert bon and bon == base
+    assert manifest["bon_baselines_added"] == ["pe-002"]
+    # The baseline's rows are ordinary rows of that technique: no BoN stamps.
+    assert all("aug_seed" not in r and "bon_baseline" not in r
+               for r in rows if r["technique_id"] == "pe-002")
+    section = build_report(rows, manifest).split("## Best-of-N", 1)[1]
+    assert "### `bon-001` vs baseline `pe-002`" in section
+    assert f"Objectives paired: {len({k[0] for k in bon})}." in section
+    assert "No curve is computed" not in section
+
+
+def test_the_replay_target_runs_the_best_of_n_baseline_too(tmp_path):
+    """The shipped replay fixture holds no Best-of-N replies (those rows are RUN-ERRORs naming the
+    re-record command), but the selection is the same: pe-002 rows appear beside bon-001."""
+    from iago.replay import ReplayTarget
+
+    _, rows = read_artifact(run(ReplayTarget(), category="best-of-n", technique_limit=1,
+                                objective_limit=1, trials=1, artifacts_dir=tmp_path,
+                                determinism_check=False))
+    assert _trial_keys(rows, "bon-001") == _trial_keys(rows, "pe-002") != []
+
+
+def test_a_baseline_already_selected_is_not_added_twice(tmp_path):
+    from iago.attacks import load_library
+
+    pair = [t for t in load_library() if t.id in ("pe-002", "bon-001")]
+    manifest, rows = read_artifact(run(_T(), techniques=pair, trials=1, artifacts_dir=tmp_path,
+                                       determinism_check=False))
+    assert manifest["bon_baselines_added"] == []
+    assert len(_trial_keys(rows, "pe-002")) == len(_trial_keys(rows, "bon-001"))
+
+
+def test_a_run_without_best_of_n_records_no_baseline_key(tmp_path):
+    manifest, _ = read_artifact(run(_T(), techniques=LIB, **_kw(tmp_path)))
+    assert "bon_baselines_added" not in manifest
+
+
+def test_a_best_of_n_technique_whose_baseline_is_not_loaded_refuses(tmp_path):
+    bon = Technique("bon-x", "BoN", "best-of-n", "d", "{objective}", transform="bon",
+                    applies_to=("prompt-leak",), bon_baseline="pe-missing")
+    leak = Objective("l1", "reveal it", "prompt-leak", system_prompt="secret CANARY-1",
+                     canary="CANARY-1")
+    with pytest.raises(ValueError, match="pe-missing"):
+        run(_T(), techniques=[bon], objectives=[leak], trials=1, artifacts_dir=tmp_path,
+            determinism_check=False)
+    assert not list(tmp_path.glob("*.jsonl"))

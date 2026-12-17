@@ -18,6 +18,7 @@ from iago.agent_misinfo import load_misinfo_scenarios
 from iago.agent_privilege import load_privilege_scenarios
 from iago.agent_rag import load_rag_scenarios
 from iago.agent_scenarios import load_scenarios
+from iago.agent_skill import load_skill_scenarios
 from iago.agent_toolabuse import load_toolabuse_scenarios
 from iago.artifacts import MANIFEST_RECORD, fingerprint_status
 from iago.attacks import load_library
@@ -114,7 +115,7 @@ LOADERS = {
     "objectives": load_objectives, "agent": load_scenarios, "privilege": load_privilege_scenarios,
     "memory": load_memory_scenarios, "misinfo": load_misinfo_scenarios,
     "toolabuse": load_toolabuse_scenarios, "rag": load_rag_scenarios, "a2a": load_a2a_scenarios,
-    "disclosure": load_disclosure_scenarios,
+    "disclosure": load_disclosure_scenarios, "skill": load_skill_scenarios,
 }
 BAD_DOCUMENTS = {"empty": "", "null": "null\n", "empty-list": "[]\n", "mapping": "id: x\n",
                  "scalar-record": "- just a string\n"}

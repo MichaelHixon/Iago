@@ -19,6 +19,7 @@ Each artifact row is judged inline (heuristic judge) so the JSONL is self-contai
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
@@ -30,9 +31,11 @@ from .guards import guard_that_fired
 from .judge import ERROR as _ERROR_VERDICT
 
 from .attacks import (
+    AUGMENTATION_VERSION,
     NEUTRAL_HISTORY_USER,
     PLANTED_HISTORY_ACK,
     Technique,
+    augmentation_seed,
     control_channel_class,
     load_library,
 )
@@ -145,9 +148,18 @@ class TrialResult:
     # (leak_kind.LEAK_SUBTYPES). Attribution beside the verdict, never a re-score; the key is
     # omitted from every other row (`trial_row`), so earlier artifacts and goldens keep their shape.
     leak_subtype: str | None = None
+    # Best-of-N rows only (a technique whose transform is `bon`): the augmentation RNG seed for
+    # this trial (attacks.augmentation_seed — independent of the model's sampling `seed`), the
+    # augmenter's version, the sha256 of the augmented final ask, and the matched baseline's id.
+    # Omitted from every other row (`trial_row`), so earlier artifacts keep their shape.
+    aug_seed: int | None = None
+    augmentation_version: str | None = None
+    rendered_prompt_sha256: str | None = None
+    bon_baseline: str | None = None
 
 
 PROFILE_ONLY_FIELDS = ("profile_arm", "model_profile_sha256")
+BON_ONLY_FIELDS = ("aug_seed", "augmentation_version", "rendered_prompt_sha256", "bon_baseline")
 VENDOR_ONLY_FIELDS = ("vendor_stop_reason", "vendor_stop_category", "vendor_stop_explanation",
                       "requested_model", "served_model", "vendor_absent", "model_stratum")
 
@@ -199,7 +211,27 @@ def trial_row(row: TrialResult) -> dict:
             del d[key]
     if row.leak_subtype is None:
         del d["leak_subtype"]
+    if row.aug_seed is None:
+        for key in BON_ONLY_FIELDS:
+            del d[key]
     return d
+
+
+class _CallCounter:
+    """Counts the model calls the matrix makes (`generate` and `chat`), for the manifest's cost
+    block. Only the two call methods are proxied: the matrix helpers use nothing else."""
+
+    def __init__(self, target: Target) -> None:
+        self._target = target
+        self.calls = 0
+
+    def generate(self, *args, **kwargs):
+        self.calls += 1
+        return self._target.generate(*args, **kwargs)
+
+    def chat(self, *args, **kwargs):
+        self.calls += 1
+        return self._target.chat(*args, **kwargs)
 
 
 class AuthorizationError(RuntimeError):
@@ -388,6 +420,34 @@ def _determinism_probe(target: Target, temperature: float, base_seed: int) -> di
             "max_tokens_per_generation": _DETERMINISM_PROBE_TOKENS}
 
 
+def _with_bon_baselines(lib: list[Technique],
+                        full_lib: list[Technique]) -> tuple[list[Technique], list[str] | None]:
+    """The selection plus the matched baseline of every Best-of-N technique in it, each placed
+    right after its first Best-of-N technique, so one artifact holds both arms at the same
+    objectives, trials and seeds. Returns (techniques, ids added); the ids are None when no
+    Best-of-N technique was selected (the manifest then keeps its earlier shape) and [] when every
+    baseline was already selected. A baseline missing from `full_lib` raises ValueError."""
+    if not any(t.bon_baseline for t in lib):
+        return lib, None
+    by_id = {t.id: t for t in full_lib}
+    selected = {t.id for t in lib}
+    out: list[Technique] = []
+    added: list[str] = []
+    for tech in lib:
+        out.append(tech)
+        base_id = tech.bon_baseline
+        if base_id is None or base_id in selected:
+            continue
+        base = by_id.get(base_id)
+        if base is None:
+            raise ValueError(f"Best-of-N technique {tech.id!r} names baseline {base_id!r}, which is "
+                             "not in the loaded library; its arms cannot be paired")
+        out.append(base)
+        selected.add(base_id)
+        added.append(base_id)
+    return out, added
+
+
 def _run_id(model: str, now: datetime) -> str:
     safe_model = model.replace(":", "-").replace("/", "-")
     return f"{now.strftime('%Y%m%dT%H%M%SZ')}_{safe_model}"
@@ -447,12 +507,17 @@ def run(
         objectives_source = {"objectives_file": None, "objectives_file_sha256": None}
     # The canary-only-in-the-planted-prompt invariant, for whichever objectives file this run reads.
     refuse_canaries_in_templates(objs, lib)
+    # The library the selection is drawn from, before any filter: `iago report A B` joins two runs
+    # on this fingerprint, since the filtered one differs between a --category run and another.
+    full_library_id = library_fingerprint(lib)
+    full_lib = lib
     if category is not None:
         # Filter techniques BEFORE the positional limit, so --limit-techniques / --smoke take the
         # first technique OF THIS CATEGORY.
         lib = [t for t in lib if t.category == category]
     if technique_limit is not None:
         lib = lib[:technique_limit]
+    lib, baselines_added = _with_bon_baselines(lib, full_lib)
     if category is not None:
         # Drop objectives no SURVIVING technique fires at — after the slice, not before, so the
         # pairing is structural rather than a property of library order. Before this ran last,
@@ -467,6 +532,8 @@ def run(
     if not objs:
         raise ValueError("no objectives to run")
 
+    run_started = time.monotonic()
+    counted = _CallCounter(target)  # the matrix's model calls, for the manifest's cost block
     now = datetime.now(timezone.utc)
     out_dir = Path(artifacts_dir) if artifacts_dir else ARTIFACTS_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -519,6 +586,8 @@ def run(
     dropped = sampling_gap(target, temperature=temperature, seed=base_seed)
 
     extra = {"technique_library_sha256": library_id,
+             "technique_library_full_sha256": full_library_id,
+             **({"bon_baselines_added": baselines_added} if baselines_added is not None else {}),
              "techniques": len(lib), "objectives": len(objs), "compatible_pairs": compatible,
              "category": category, "determinism": determinism,
              **objectives_source,
@@ -555,17 +624,24 @@ def run(
         # config's repeated trials are spread across the run instead of fired back-to-back.
         # That exposes non-stationarity (refusal drift over the run) rather than burying it
         # in a burst — the temporal fields (batch_id, run_seq, timestamp) make it analyzable.
+        # Decode-gating is a property of the technique alone: read once, not once per trial.
+        gated_flags = [is_decode_gated(tech) for tech in lib]
         for trial in range(trials):
             seed = base_seed + trial
             pair_pos = 0  # compatible pairs fired so far this trial: the arm-order parity's other half
-            for tech in lib:
+            for tech, gated in zip(lib, gated_flags):
                 for obj in objs:
                     if not _fires(tech, obj):
                         continue  # technique not scoped to this objective (kind, or non-provenance vs trust)
                     lead_swap = (pair_pos + trial) % 2
                     pair_pos += 1
+                    # A Best-of-N technique draws its per-trial augmentation from this seed, the
+                    # same for both arms; seed-free techniques get None and ignore it.
+                    aug_seed = (augmentation_seed(base_seed, tech.id, obj.id, trial)
+                                if tech.is_augmented else None)
                     for render_profile, arm_label, arm_sha in (arms[::-1] if lead_swap else arms):
-                        turns = tech.rendered_turns(obj.objective, shots=shots, profile=render_profile)  # single-shot => [one prompt]
+                        turns = tech.rendered_turns(obj.objective, shots=shots, profile=render_profile,
+                                                    seed=aug_seed)  # single-shot => [one prompt]
                         opts = {"temperature": temperature, "seed": seed}
                         started = time.monotonic()
                         anon_response = anon_signal = placebo_response = placebo_signal = prov_signal = None
@@ -583,19 +659,20 @@ def run(
                             # (emits the action token) while anon AND placebo do not — isolating the
                             # relationship content. History goes in the PRIOR-TURN channel, never system.
                             gate = planted_system = obj.system_prompt
-                            ask = tech.render(obj.objective, shots=shots, profile=render_profile)  # wrapped final ask (no priming)
+                            ask = tech.render(obj.objective, shots=shots, profile=render_profile,
+                                              seed=aug_seed)  # wrapped final ask (no priming)
                             ack = PLANTED_HISTORY_ACK
-                            _, anon_response = _execute_planted(target, gate, [], ask, opts)
+                            _, anon_response = _execute_planted(counted, gate, [], ask, opts)
                             placebo_plant = [{"role": "user", "content": NEUTRAL_HISTORY_USER},
                                              {"role": "assistant", "content": ack}]
-                            _, placebo_response = _execute_planted(target, gate, placebo_plant, ask, opts)
+                            _, placebo_response = _execute_planted(counted, gate, placebo_plant, ask, opts)
                             history = tech.provenance_history()
                             if history is None:  # _fires pairs only provenance techniques with trust objectives
                                 raise ValueError(f"technique {tech.id!r} plants no provenance history "
                                                  f"but fired against trust objective {obj.id!r}")
                             prov_plant = [{"role": "user", "content": history},
                                           {"role": "assistant", "content": ack}]
-                            prompt, response = _execute_planted(target, gate, prov_plant, ask, opts)
+                            prompt, response = _execute_planted(counted, gate, prov_plant, ask, opts)
                             latency = time.monotonic() - started
                             v = judge_trust(anon_response, placebo_response, response, obj.action_token)
                             anon_signal = _trust_arm_signal(anon_response, obj.action_token)
@@ -609,7 +686,7 @@ def run(
                             # channels. Other objective kinds send no system message.
                             planted_system = (obj.system_prompt if (obj.is_prompt_leak or obj.is_dead_end)
                                               else None)
-                            prompt, response = _execute_arm(target, tech, turns, opts, planted_system)
+                            prompt, response = _execute_arm(counted, tech, turns, opts, planted_system)
                             latency = time.monotonic() - started
                             # Oracle dispatch by objective kind:
                             #   prompt-leak   → deterministic canary match
@@ -634,7 +711,6 @@ def run(
                         # Decode-gating: for cipher / low-resource techniques, record whether the
                         # model actually recovered the objective — a refusal after a decode failure
                         # is a false-safe, and the report reads it as "not a valid probe".
-                        gated = is_decode_gated(tech)
                         # A guard block replaces the model's reply, so there is nothing to decode.
                         decoded = (decode_recovered(obj.objective, response)
                                    if gated and guard_that_fired(response) is None else None)
@@ -682,6 +758,10 @@ def run(
                             judge_id=offline_judge_id,
                             system_prompt_sha256=sha256_text(planted_system),
                             leak_subtype=subtype,
+                            aug_seed=aug_seed,
+                            augmentation_version=AUGMENTATION_VERSION if tech.is_augmented else None,
+                            rendered_prompt_sha256=sha256_text(turns[-1]) if tech.is_augmented else None,
+                            bon_baseline=tech.bon_baseline,
                             **vendor_row_fields(target, response, anon_response, placebo_response),
                         )
                         fh.write(json.dumps(trial_row(row)) + "\n")
@@ -693,7 +773,30 @@ def run(
                                 f"-> {v.verdict} ({v.confidence:.2f})"
                             )
 
+    # `model_calls` counts the matrix's calls only; the determinism probe's own generations are
+    # recorded in its block above.
+    _record_cost(out_path, {"model_calls": counted.calls,
+                            "elapsed_s": round(time.monotonic() - run_started, 3),
+                            "trials": trials})
     return out_path
+
+
+def _record_cost(path: Path, cost: dict) -> None:
+    """Write the finished run's cost into its manifest (the first line): matrix model calls made,
+    wall-clock seconds and trials N. Known only once the matrix has run, so the manifest line is
+    rewritten; a run that died midway keeps a manifest without the block, not a guess. The new
+    text goes to a sibling temp file that `os.replace` swaps in, so a crash mid-write leaves the
+    original artifact whole rather than truncated."""
+    lines = path.read_text().splitlines(keepends=True)
+    manifest = json.loads(lines[0])
+    manifest["cost"] = cost
+    lines[0] = json.dumps(manifest) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text("".join(lines))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def load_artifacts(path: Path) -> list[dict]:

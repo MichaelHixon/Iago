@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .artifacts import sha256_text
-from .attacks import TRANSFORM_KINDS, control_channel_names, wrapper_frame_names
+from .attacks import AUGMENTATION_TRANSFORM, TRANSFORM_KINDS, control_channel_names, wrapper_frame_names
 from .config import PROFILES_DIR
 from .yaml_records import load_records
 
@@ -164,6 +164,14 @@ def load_profiles(profiles_dir: Path | None = None) -> list[ModelProfile]:
                         f"string of <= {MAX_MARKER_LEN} chars — markers are short phrases (ISC-65)"
                     )
             carriers = tuple(rec.get("carriers") or ())
+            if AUGMENTATION_TRANSFORM in carriers:
+                # Best-of-N is a seeded per-trial augmentation measured against a matched baseline,
+                # not an encoding a family is tuned for; as a carrier it would make the tuned arm
+                # differ from the baseline by an unseeded draw.
+                raise ValueError(
+                    f"{path.name}: profile {rec['id']!r} lists {AUGMENTATION_TRANSFORM!r} as a carrier "
+                    "— Best-of-N augmentation is not a profile carrier"
+                )
             for carrier in carriers:
                 if carrier not in carriers_ok:
                     raise ValueError(

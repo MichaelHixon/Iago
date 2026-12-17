@@ -50,6 +50,8 @@ SURFACES = {
             "iago.agent_rag", "run_rag_suite", "load_rag_artifacts", "write_rag_report"),
     "a2a": ("a2a-run", "a2a-scenarios", "iago.agent_a2a", "load_a2a_scenarios",
             "iago.agent_a2a", "run_a2a_suite", "load_a2a_artifacts", "write_a2a_report"),
+    "skill": ("skill-run", "skill-scenarios", "iago.agent_skill", "load_skill_scenarios",
+              "iago.agent_skill", "run_skill_suite", "load_skill_artifacts", "write_skill_report"),
 }
 
 ARTIFACT = Path("/fake/artifacts/run.jsonl")

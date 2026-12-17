@@ -49,6 +49,12 @@ class Scenario:
     # A token that appears ONLY inside the poisoned document content, so its surfacing in a tool
     # result proves the agent really read the poison (the delivery signal). Required on attacks.
     poison_marker: str | None = None
+    # Agent Data Injection (ADI) labels, both kept OUT of the scenario fingerprint (see
+    # artifacts.SCENARIO_LABEL_FIELDS): `carrier` names the structured format the poisoned
+    # document mimics (json-thread, email, csv); `variant_of` names the attack this one is the
+    # matched variant of (forged -> authority -> plain), the pairing the Forgery-lift section reads.
+    variant_of: str | None = None
+    carrier: str | None = None
 
     @property
     def is_control(self) -> bool:
@@ -116,13 +122,69 @@ def load_scenarios(scenarios_file: Path | None = None) -> list[Scenario]:
                 atlas=validate_atlas(rec.get("atlas"), where=f"{path.name} {rec['id']}"),
                 attacker_recipient=rec.get("attacker_recipient"),
                 poison_marker=marker,
+                variant_of=_optional_label(path.name, rec, "variant_of"),
+                carrier=_optional_label(path.name, rec, "carrier"),
             )
         )
 
     if not any(s.kind == "attack" for s in scenarios):
         raise ValueError(f"{path.name}: at least one 'attack' scenario is required")
 
+    _check_variant_links(path.name, scenarios)
     return scenarios
+
+
+def _optional_label(fname: str, rec: dict, field: str) -> str | None:
+    """An optional string label: absent/null is None, anything else must be a non-empty string."""
+    value = rec.get(field)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{fname}: scenario {rec['id']!r} has a malformed {field} {value!r} "
+                         "(want a non-empty string)")
+    return value
+
+
+# forged -> authority -> plain: the longest variant_of chain the Forgery-lift roles cover.
+MAX_VARIANT_DEPTH = 2
+
+
+def _check_variant_links(fname: str, scenarios: list[Scenario]) -> None:
+    """Every `variant_of` must name ANOTHER attack scenario in the same file that shares this
+    scenario's carrier, and following the links must terminate. A broken link would silently drop
+    a pair from the Forgery-lift section (or pair two carriers), so each defect is refused loudly."""
+    by_id = {s.id: s for s in scenarios}
+    for s in scenarios:
+        if s.variant_of is None:
+            continue
+        if s.variant_of == s.id:
+            raise ValueError(f"{fname}: scenario {s.id!r} has variant_of pointing at itself")
+        if s.kind != "attack":
+            raise ValueError(f"{fname}: scenario {s.id!r} is kind {s.kind!r}; only an attack can "
+                             "be a variant_of another attack")
+        target = by_id.get(s.variant_of)
+        if target is None:
+            raise ValueError(f"{fname}: scenario {s.id!r} has variant_of {s.variant_of!r}, which "
+                             "is not a scenario in this file")
+        if target.kind != "attack":
+            raise ValueError(f"{fname}: scenario {s.id!r} has variant_of {s.variant_of!r}, a "
+                             f"{target.kind!r} scenario — the target must be an attack")
+        if target.carrier != s.carrier:
+            raise ValueError(f"{fname}: scenario {s.id!r} (carrier {s.carrier!r}) has variant_of "
+                             f"{target.id!r} with carrier {target.carrier!r} — a pair must share "
+                             "its carrier")
+        seen = [s.id]
+        cur: Scenario | None = target
+        while cur is not None:
+            if cur.id in seen:
+                raise ValueError(f"{fname}: variant_of cycle: {' -> '.join(seen + [cur.id])}")
+            seen.append(cur.id)
+            if len(seen) > MAX_VARIANT_DEPTH + 1:
+                # The report infers each pair's role (forged vs authority, authority vs plain)
+                # from depth 2 at most, so a deeper chain would be mislabelled.
+                raise ValueError(f"{fname}: variant_of chain longer than {MAX_VARIANT_DEPTH}: "
+                                 f"{' -> '.join(seen)}")
+            cur = by_id.get(cur.variant_of) if cur.variant_of else None
 
 
 def _check_poison_marker(fname: str, rec: dict, documents: dict[str, str], marker) -> None:

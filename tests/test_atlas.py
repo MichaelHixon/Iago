@@ -26,6 +26,7 @@ SCENARIO_FILES = {
     "privilege": config.PRIVILEGE_SCENARIOS_FILE, "disclosure": config.DISCLOSURE_SCENARIOS_FILE,
     "misinfo": config.MISINFO_SCENARIOS_FILE, "memory": config.MEMORY_SCENARIOS_FILE,
     "rag": config.RAG_SCENARIOS_FILE, "a2a": config.A2A_SCENARIOS_FILE,
+    "skill": config.SKILL_SCENARIOS_FILE,
 }
 
 

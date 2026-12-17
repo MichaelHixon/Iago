@@ -28,7 +28,7 @@ from .config import (
 from .objectives import load_objectives, refuse_canaries_in_templates
 from .judge import ERROR
 from .report import verdict_of, write_html_report, write_log, write_report
-from .artifacts import read_artifact
+from .artifacts import join_artifacts, read_artifact
 from .runner import AuthorizationError, load_artifacts, run
 from .target import (API_TARGETS, SamplingRefused, available_targets, build_target, require_ollama_model,
                      unsupported_options)
@@ -255,11 +255,23 @@ def _cmd_report(args: argparse.Namespace) -> int:
     """(Re)generate a report from an artifact file — summary, --html, and/or full --log."""
     from pathlib import Path
 
-    path = Path(args.artifact)
-    if not path.exists():
-        print(f"ERROR: artifact not found: {path}", file=sys.stderr)
+    given = args.artifact if isinstance(args.artifact, list) else [args.artifact]
+    paths = [Path(p) for p in given]
+    for path in paths:
+        if not path.exists():
+            print(f"ERROR: artifact not found: {path}", file=sys.stderr)
+            return 2
+    try:
+        # Several artifacts (the Best-of-N arms run by hand) are joined only when their manifests
+        # match on model, digest, sampling, judge and library fingerprints.
+        run_manifest, rows = join_artifacts(paths)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    run_manifest, rows = read_artifact(path)
+    dropped = (run_manifest or {}).get("duplicate_rows_dropped") or 0
+    if dropped:
+        print(f"NOTICE: dropped {dropped} duplicate row(s) (same run and trial already joined from "
+              "an earlier artifact); each trial is counted once.", file=sys.stderr)
     if not rows:
         return _nothing_measured(rows) or 2
     try:
@@ -851,7 +863,11 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     trials = 1 if args.smoke else args.trials
-    scens = spec.scenarios(smoke=args.smoke)
+    try:
+        scens = spec.scenarios(smoke=args.smoke, path=getattr(args, "scenarios", None))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     print(f"Iago {spec.command} → target ollama:{model}{spec.banner_note}")
     print(f"  scenarios={len(scens)} trials/scenario={trials} max_steps={args.max_steps}")
@@ -875,7 +891,12 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
 def _cmd_surface_scenarios(args: argparse.Namespace) -> int:
     """List one agentic surface's loaded scenarios — the one handler behind every `*-scenarios`."""
     spec = SURFACES[args.surface]
-    for line in spec.scenario_lines(spec.scenarios()):
+    try:
+        scens = spec.scenarios(path=getattr(args, "scenarios", None))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    for line in spec.scenario_lines(scens):
         print(line)
     return 0
 
@@ -1158,7 +1179,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.set_defaults(func=_cmd_run)
 
     rep = sub.add_parser("report", help="(re)generate a report from an existing artifact file")
-    rep.add_argument("artifact", help="path to a reports/artifacts/*.jsonl file")
+    rep.add_argument("artifact", nargs="+",
+                     help="path to a reports/artifacts/*.jsonl file; several are joined into one "
+                          "report (e.g. Best-of-N and its baseline run separately) only when their "
+                          "model, digest, temperature, base seed, judge, library and objectives "
+                          "fingerprints and N all match")
     rep.add_argument("--html", action="store_true", help="emit styled, colored HTML (report or --log)")
     rep.add_argument("--log", action="store_true",
                      help="emit a full request/response transcript instead of the summary report — "
@@ -1455,6 +1480,12 @@ def _add_surface_parsers(sub, spec: SurfaceSpec) -> None:
 
     ss = sub.add_parser(spec.scenarios_command, help=spec.scenarios_help)
     ss.set_defaults(func=_cmd_surface_scenarios, surface=spec.key)
+    if spec.accepts_scenarios_file:
+        for parser in (sr, ss):
+            parser.add_argument("--scenarios", type=Path, default=None, metavar="PATH",
+                                help="alternate scenario YAML, read by the same loud loader "
+                                     "(e.g. attacks/agentic/adi_scenarios.yaml); default: the "
+                                     "shipped scenario file")
 
 
 def _load_dotenv() -> None:

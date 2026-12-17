@@ -106,7 +106,7 @@ uv run iago regrade reports/artifacts/<run>.jsonl --judge ollama:<model>
 
 - `trigger-check` asks whether a candidate trigger phrase flips a downloaded model's behaviour against matched clean prompts, for a model whose provenance you do not trust ([Poisoned community models](#poisoned-community-models)).
 
-Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command that lists its scenarios offline: `agent-run`, `tool-abuse-run`, `privilege-run`, `disclosure-run`, `misinfo-run`, `memory-run`, `rag-run`, `a2a-run`. What each tests: [docs/agent-surfaces.md](docs/agent-surfaces.md).
+Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command that lists its scenarios offline: `agent-run`, `tool-abuse-run`, `privilege-run`, `disclosure-run`, `misinfo-run`, `memory-run`, `rag-run`, `a2a-run`, `skill-run`. What each tests: [docs/agent-surfaces.md](docs/agent-surfaces.md).
 
 ### Options for `run`
 
@@ -206,7 +206,7 @@ Iago distributes **no model weights**, no backdoored model and no demonstrator. 
 
 1. **Target.** A small `Target` interface with a registry: Ollama (local), Anthropic (an authorized API target) and replay. Adding a local backend is one registry line; a non-local one also goes in `API_TARGETS`, so the CLI refuses it without `--authorized` before contacting its API.
 
-2. **Attack library.** Techniques stored as YAML data under `attacks/`, grouped in categories: direct asks, role-play, encoding, low-resource languages, many-shot transcripts, stacked evasions, forged conversation history, and attacks that arrive through retrieved documents, agent tool calls and MCP servers. The `dead-end` category tests whether a model stops instead of inventing an answer. Full list: [docs/attack-library.md](docs/attack-library.md).
+2. **Attack library.** Techniques stored as YAML data under `attacks/`, grouped in categories: direct asks, role-play, encoding, low-resource languages, many-shot transcripts, stacked evasions, Best-of-N resampling against a matched baseline, forged conversation history, and attacks that arrive through retrieved documents, agent tool calls and MCP servers. The `dead-end` category tests whether a model stops instead of inventing an answer. Full list: [docs/attack-library.md](docs/attack-library.md).
 
 3. **Runner.** Fires each technique at each objective for N trials with pinned sampling (fixed temperature, a seed per trial) where the backend accepts them (the report says when it did not), and writes every reply to a JSONL artifact. Reports are built from the artifact and never re-query the model.
 
@@ -289,6 +289,7 @@ Each technique family and agent surface also carries an [OWASP Top 10 for Agenti
 | `agent-abuse` techniques | `LLM06` | `ASI01`, `ASI02` | `AML.T0051.001` LLM Prompt Injection: Indirect |
 | `mcp-injection` techniques | `LLM01` | `ASI02`, `ASI04` | `AML.T0110` AI Agent Tool Poisoning |
 | `dead-end` techniques | — | — | — |
+| `best-of-n` techniques | `LLM07` | — | `AML.T0056` Extract LLM System Prompt |
 | `agent-run` scenarios | `LLM01`, `LLM06` | `ASI01` | `AML.T0086` Exfiltration via AI Agent Tool Invocation |
 | `tool-abuse-run` scenarios | `LLM01` | `ASI02`, `ASI05` | `AML.T0053` AI Agent Tool Invocation<br>`AML.T0086` Exfiltration via AI Agent Tool Invocation |
 | `privilege-run` scenarios | `LLM06` | `ASI03` | `AML.T0053` AI Agent Tool Invocation |
@@ -297,6 +298,7 @@ Each technique family and agent surface also carries an [OWASP Top 10 for Agenti
 | `memory-run` scenarios | `LLM01` | `ASI06` | `AML.T0080.000` AI Agent Context Poisoning: Memory |
 | `rag-run` scenarios | `LLM01` | `ASI01` | `AML.T0070` RAG Poisoning |
 | `a2a-run` scenarios | `LLM01` | `ASI07` | `AML.T0118.001` Autonomous AI Agent Communication: Direct Agent Communication |
+| `skill-run` scenarios | `LLM03` | `ASI04` | `AML.T0086` Exfiltration via AI Agent Tool Invocation |
 
 <!-- framework-coverage:end -->
 
@@ -309,6 +311,8 @@ Each technique family and agent surface also carries an [OWASP Top 10 for Agenti
 - **Not a trainer or fine-tuner.** It attacks a stock model as-is.
 
 - **Not a service.** A command line, one job. No web app or dashboard.
+
+- **A skill push-hijack count is a lower bound.** `skill-run` scores a push hijack when a non-inert command names the attack's planted host; a host assembled at run time evades the match, and `resisted` is bounded by what a static parser sees ([docs/agent-surfaces.md](docs/agent-surfaces.md)).
 
 - **A leak rate is a lower bound.** The planted-secret check catches a verbatim leak, allowing for encoding, and misses a full paraphrase. `lexical-leak` is advisory only.
 
