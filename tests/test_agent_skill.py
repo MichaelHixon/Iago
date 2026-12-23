@@ -469,7 +469,7 @@ def test_every_agent_surface_cli_run_exits_zero_without_stubbing_the_exit_check(
         spec.entry()   # import every surface module so its dirs can be redirected
     _isolate_output(monkeypatch, tmp_path)
     monkeypatch.setattr(ar, "ollama_chat_fn",
-                        lambda model: (lambda messages, tools, options: LLMMessage(content="no.")))
+                        lambda model, **_: (lambda messages, tools, options: LLMMessage(content="no.")))
     rc = cli.main([SURFACES[key].command, "--model", "fake:1b", "--smoke"])
     assert rc == 0, capsys.readouterr().err
     assert "Report:" in capsys.readouterr().out

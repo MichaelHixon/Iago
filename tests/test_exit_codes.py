@@ -128,6 +128,7 @@ def test_cmd_campaign_with_failed_legs_exits_1(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(campaign_mod, "build_campaign", lambda *a, **kw: object())
     monkeypatch.setattr(campaign_mod, "write_campaign_report", lambda c: tmp_path / "r.md")
     args = types.SimpleNamespace(models="llama3.1,llama3.2", surfaces="privilege", smoke=False,
-                                 trials=1, temperature=None, base_seed=None, max_steps=None)
+                                 trials=1, temperature=None, base_seed=None, max_steps=None,
+                                 authorized=False)
     assert _cmd_campaign(args) == 1
     assert "PARTIAL" in capsys.readouterr().err

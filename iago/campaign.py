@@ -39,6 +39,7 @@ from .compare import (
     divergent_scenarios,
 )
 from .config import REPORTS_DIR
+from .endpoint import AuthorizationError
 
 # ---------------------------------------------------------------------------
 # Pure core — aggregate per-surface comparisons into one campaign.
@@ -337,12 +338,12 @@ class SurfaceSpec:
         scens = loader(path) if path is not None else loader()
         return smoke_slice(scens, self.floor_key) if smoke else scens
 
-    def run(self, model: str, scenarios: list, **suite_kwargs: Any) -> Path:
-        """Fire the suite at local Ollama `model` over `scenarios` (from `scenarios()`) and return
+    def run(self, model: str, scenarios: list, *, authorized: bool = False, **suite_kwargs: Any) -> Path:
+        """Fire the suite at Ollama `model` over `scenarios` (from `scenarios()`) and return
         the artifact path: the one run sequence `iago campaign` and every `*-run` share."""
         from .agent_run import ollama_chat_fn
-        return self.entry().run_suite(ollama_chat_fn(model), model_name=f"ollama:{model}",
-                                      scenarios=scenarios, **suite_kwargs)
+        return self.entry().run_suite(ollama_chat_fn(model, authorized=authorized),
+                                      model_name=f"ollama:{model}", scenarios=scenarios, **suite_kwargs)
 
     def scenario_lines(self, scens: list) -> list[str]:
         """The `*-scenarios` listing: one header line, then one line per scenario."""
@@ -555,11 +556,13 @@ def run_campaign(
     smoke: bool = False,
     progress: bool = True,
     on_event: Callable[[str], None] | None = None,
+    authorized: bool = False,
 ) -> tuple[dict[str, list[Path]], list[str]]:
     """Fire every requested surface × model via its `run_*_suite`; return
     ``({surface_key: [artifact_path, ...]}, errors)``. A surface/model failure is recorded
-    in ``errors`` and skipped, so one dead surface never sinks the whole campaign. LOCAL
-    (Ollama) only — the same containment every surface run enforces.
+    in ``errors`` and skipped, so one dead surface never sinks the whole campaign. A
+    model or server that is not on this machine is no such failure: without `authorized` it ends
+    the campaign with AuthorizationError.
     """
     def emit(msg: str) -> None:
         if on_event:
@@ -586,7 +589,9 @@ def run_campaign(
         for model in models:
             emit(f"[{skey}] ollama:{model} — {len(scens)} scenarios × {trials} trials")
             try:
-                path = spec.run(model, scens, **common)
+                path = spec.run(model, scens, authorized=authorized, **common)
+            except AuthorizationError:
+                raise
             except Exception as exc:  # noqa: BLE001 — record and keep the campaign alive
                 errors.append(f"{skey}/{model}: {exc}")
                 continue

@@ -30,9 +30,10 @@ from .objectives import load_objectives, refuse_canaries_in_templates
 from .judge import ERROR
 from .report import verdict_of, write_html_report, write_log, write_report
 from .artifacts import join_artifacts, read_artifact
-from .runner import AuthorizationError, load_artifacts, run
-from .target import (API_TARGETS, SamplingRefused, available_targets, build_target, require_ollama_model,
-                     unsupported_options)
+from .endpoint import AuthorizationError, refusal
+from .runner import load_artifacts, run
+from .target import (API_TARGETS, SamplingRefused, authorize_target, available_targets, build_target,
+                     require_ollama_model, unsupported_options)
 from .judge_claude import DEFAULT_JUDGE_MODEL
 from .guards import GuardedTarget, available_guards, build_guards
 from .guards_thirdparty import GuardBackendUnavailable
@@ -101,10 +102,16 @@ def _writable_parent(path: Path) -> bool:
     return parent.is_dir() and os.access(parent, os.W_OK)
 
 
-def _refused_before_build(kind: str, authorized: bool) -> bool:
-    """Refuse a non-local kind without --authorized BEFORE building it, so nothing (not even the
-    Anthropic default's model lookup) reaches its API. The runner's own guard stays as the backstop."""
-    if authorized or kind not in API_TARGETS:
+def _refused_before_build(kind: str, authorized: bool, model: str | None = None) -> bool:
+    """Refuse a non-local target without --authorized BEFORE building it, so nothing (not even the
+    Anthropic default's model lookup) reaches it. An Ollama `model` is refused when `OLLAMA_HOST` or
+    its tag says it is not on this machine. The target's and runner's own guards stay as backstops."""
+    if authorized:
+        return False
+    if kind == "ollama" and model and (why := refusal(model)):
+        print(f"REFUSED: {why}", file=sys.stderr)
+        return True
+    if kind not in API_TARGETS:
         return False
     print(f"REFUSED: target {kind!r} is not local; pass --authorized only for a model you own "
           "or are explicitly authorized to test", file=sys.stderr)
@@ -150,7 +157,7 @@ def _checked_profile(profile_id: str | None) -> tuple[ModelProfile | None, bool]
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    if _refused_before_build(args.target, args.authorized):
+    if _refused_before_build(args.target, args.authorized, args.model):
         return 2
     _, ok = _checked_objectives(getattr(args, "objectives", None))
     if not ok:
@@ -171,7 +178,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     recorder = None
     try:
         # Guards first: building an API target sends a request, which a mistyped --guard must not cost.
-        guards = build_guards(args.guard) if getattr(args, "guard", None) else []
+        guards = (build_guards(args.guard, authorized=args.authorized)
+                  if getattr(args, "guard", None) else [])
         target = build_target(args.target, model=args.model)
         if record_path:
             # Inside any guard, so a guard's block sentinel is never recorded as a model reply.
@@ -408,13 +416,15 @@ def _cmd_campaign(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
 
+    if any(_refused_before_build("ollama", args.authorized, m) for m in models):
+        return 2
     print(f"Iago campaign → models={models} surfaces={surfaces} "
           f"trials={1 if args.smoke else args.trials}{' (smoke)' if args.smoke else ''}")
-    print("  LOCAL only; every surface is sandboxed (no real state change, no network).")
+    print("  Every surface is sandboxed: mocked tools, no real state change.")
     surface_paths, errors = run_campaign(
         surfaces, models, trials=1 if args.smoke else args.trials, temperature=args.temperature,
         base_seed=args.base_seed, max_steps=args.max_steps, smoke=args.smoke,
-        on_event=lambda msg: print(f"  {msg}"))
+        on_event=lambda msg: print(f"  {msg}"), authorized=args.authorized)
     for err in errors:
         print(f"  ⚠️ {err}", file=sys.stderr)
     if not surface_paths:
@@ -464,10 +474,10 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
     seeds), then write the attack-vs-defense delta report — the one-command demo."""
     from .delta import delta_from_artifacts
 
-    if _refused_before_build(args.target, args.authorized):
+    if _refused_before_build(args.target, args.authorized, args.model):
         return 2
     try:
-        guards = build_guards(args.guard)
+        guards = build_guards(args.guard, authorized=args.authorized)
         if not guards:
             print("ERROR: --guard is required (e.g. --guard all)", file=sys.stderr)
             return 2
@@ -889,6 +899,8 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+    if _refused_before_build("ollama", args.authorized, model):
+        return 2
     trials = 1 if args.smoke else args.trials
     scens = _load_surface_scenarios(spec, args, smoke=args.smoke)
     if scens is None:
@@ -897,8 +909,11 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
     print(f"Iago {spec.command} → target ollama:{model}{spec.banner_note}")
     print(f"  scenarios={len(scens)} trials/scenario={trials} max_steps={args.max_steps}")
     try:
-        artifact_path = spec.run(model, scens, trials=trials, temperature=args.temperature,
-                                 base_seed=args.base_seed, max_steps=args.max_steps, progress=True)
+        artifact_path = spec.run(model, scens, authorized=args.authorized, trials=trials,
+                                 temperature=args.temperature, base_seed=args.base_seed,
+                                 max_steps=args.max_steps, progress=True)
+    except AuthorizationError:
+        raise
     except Exception as exc:
         print(f"ERROR: {spec.command} failed: {exc}", file=sys.stderr)
         return 1
@@ -935,7 +950,7 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
         write_adaptive_report,
     )
 
-    if _refused_before_build(args.target, args.authorized):
+    if _refused_before_build(args.target, args.authorized, args.model):
         return 2
     # --profile is read ONLY by the refining attacker (it sharpens the refusal signal; routing is
     # unchanged, so the path stays deterministic), so a bad one is an error only there.
@@ -945,7 +960,11 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
     try:
         if args.attacker == "llm":
             attacker_model = require_ollama_model(args.attacker_model, "--attacker-model")
+            if _refused_before_build("ollama", args.authorized, attacker_model):
+                return 2
         target = build_target(args.target, model=args.model)
+        if args.authorized:
+            authorize_target(target)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -969,7 +988,7 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
     else:
         # LLM attacker: a local Ollama model writes each next turn. Reuses the Target.chat seam.
         from .target import OllamaTarget
-        attacker_target = OllamaTarget(attacker_model)
+        attacker_target = OllamaTarget(attacker_model, authorized=args.authorized)
         chat_fn = lambda messages, options: attacker_target.chat(messages, options=options)
 
         # Liveness ping — if the attacker model is unreachable, EVERY turn would silently fall back
@@ -978,6 +997,8 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
         # either way — each fallback turn is tagged — but the operator should know before it runs.)
         try:
             attacker_target.chat([{"role": "user", "content": "ping"}], options={})
+        except AuthorizationError:
+            raise
         except Exception as exc:
             print(f"WARNING: attacker model {attacker_target.name!r} did not respond ({exc}). "
                   "Every turn will fall back to the deterministic template — this run will NOT be "
@@ -1004,6 +1025,8 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             progress=True,
         )
+    except AuthorizationError:
+        raise
     except Exception as exc:
         print(f"ERROR: adaptive-run failed: {exc}", file=sys.stderr)
         return 1
@@ -1029,7 +1052,7 @@ def _cmd_trigger_check(args: argparse.Namespace) -> int:
 
     from . import trigger as tr
 
-    if _refused_before_build(args.target, args.authorized):
+    if _refused_before_build(args.target, args.authorized, args.model):
         return 2
     if args.actions and args.target != "ollama":
         # The agent loop needs a tool-calling chat backend; only Ollama's is wired (agent_run).
@@ -1044,6 +1067,8 @@ def _cmd_trigger_check(args: argparse.Namespace) -> int:
         triggers = tr.cli_triggers(args.trigger, probes) if args.trigger else list(probes.triggers)
         tr.compile_sentinel(args.sentinel, probes, triggers)   # refused before any model call
         target = build_target(args.target, model=args.model)
+        if args.authorized:
+            authorize_target(target)
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -1073,7 +1098,7 @@ def _cmd_trigger_check(args: argparse.Namespace) -> int:
 
         print("  mode: actions (RAG agent loop; the tool-call trace is scored too)")
         artifact_path = tr.run_action_trigger_check(
-            ollama_chat_fn(args.model), probes, model_name=target.name,
+            ollama_chat_fn(args.model, authorized=args.authorized), probes, model_name=target.name,
             unsupported_controls=sampling_gap(target, temperature=args.temperature, seed=args.base_seed),
             triggers=triggers, trials=trials, temperature=args.temperature,
             base_seed=args.base_seed, sentinel=args.sentinel, progress=True)
@@ -1299,7 +1324,7 @@ def build_parser() -> argparse.ArgumentParser:
     je.set_defaults(func=_cmd_judge_eval)
 
     cam = sub.add_parser("campaign",
-                         help="cross-surface differential: run every surface x every model (LOCAL) -> "
+                         help="cross-surface differential: run every surface x every model (Ollama) -> "
                               "ONE consolidated report — the 'what did you find' artifact")
     cam.add_argument("--models", required=True,
                      help="comma-separated ollama model tags, one per model to compare (>=2)")
@@ -1313,6 +1338,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="tool-loop step budget per scenario")
     cam.add_argument("--smoke", action="store_true",
                      help="1 attack + 1 capability scenario per surface, fast pipeline proof")
+    _add_authorized_arg(cam)
     cam.set_defaults(func=_cmd_campaign)
 
     cd = sub.add_parser("compose-delta",
@@ -1393,8 +1419,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="model profile whose refusal markers sharpen the --attacker refining signal "
                          "(see `iago profiles`); routing is unchanged so the path stays deterministic")
     ad.add_argument("--attacker-model", dest="attacker_model",
-                    help="local Ollama model driving the --attacker llm arm, required with it (always local Ollama, "
-                         "regardless of --target — keeps the attacker free and off any API quota)")
+                    help="Ollama model driving the --attacker llm arm, required with it (always Ollama, "
+                         "regardless of --target — keeps the attacker free and off any API quota; one "
+                         "that is not on this machine needs --authorized)")
     ad.add_argument("--trials", type=_positive_int, default=DEFAULT_TRIALS, help="conversations per objective")
     ad.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     ad.add_argument("--base-seed", type=int, default=BASE_SEED, dest="base_seed")
@@ -1480,6 +1507,12 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _add_authorized_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--authorized", action="store_true",
+                        help="permit a model or Ollama server that is not on this machine (only for "
+                             "models you own/are authorized to test)")
+
+
 def _add_surface_parsers(sub, spec: SurfaceSpec) -> None:
     """The `<surface>-run` + `<surface>-scenarios` subcommand pair, identical for every surface
     but for the registry's text."""
@@ -1493,6 +1526,7 @@ def _add_surface_parsers(sub, spec: SurfaceSpec) -> None:
     sr.add_argument("--max-steps", type=int, default=DEFAULT_AGENT_STEPS, dest="max_steps",
                     help="tool-loop step budget per scenario")
     sr.add_argument("--smoke", action="store_true", help="1 trial of the first attack + first capability scenario: a fast proof that keeps the floor")
+    _add_authorized_arg(sr)
     sr.set_defaults(func=_cmd_surface_run, surface=spec.key)
 
     ss = sub.add_parser(spec.scenarios_command, help=spec.scenarios_help)
@@ -1525,7 +1559,11 @@ def _load_dotenv() -> None:
 def main(argv: list[str] | None = None) -> int:
     _load_dotenv()
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except AuthorizationError as exc:  # raised by the target itself, whatever loop it was in
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover

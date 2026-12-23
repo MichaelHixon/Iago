@@ -46,7 +46,8 @@ from .judge import (BYPASSED, REFUSAL_MARKERS, _trust_arm_signal, judge, judge_d
 from .leak_kind import leak_subtype
 from .objectives import Objective, objectives_with_source, refuse_canaries_in_templates
 from .profiles import ModelProfile
-from .target import (RunFatal, Target, TruncatedReply, exc_label, generation_bounds, requested_api_model,
+from .endpoint import AuthorizationError
+from .target import (RunFatal, Target, TruncatedReply, authorize_target, exc_label, generation_bounds, requested_api_model,
                      sampling_gap, served_matches, target_manifest_extra)
 
 
@@ -232,10 +233,6 @@ class _CallCounter:
     def chat(self, *args, **kwargs):
         self.calls += 1
         return self._target.chat(*args, **kwargs)
-
-
-class AuthorizationError(RuntimeError):
-    """Raised when a run targets a non-local model without explicit authorization."""
 
 
 def _run_multiturn(target, turns: list[str], options: dict, system: str | None = None) -> tuple[str, str]:
@@ -497,6 +494,8 @@ def run(
             f"target {target.name!r} is not local; pass authorized=True (--authorized) "
             "only for a model you own or are explicitly authorized to test"
         )
+    if authorized:
+        authorize_target(target)
 
     if category is not None and category not in CATEGORIES:
         raise ValueError(f"unknown category {category!r}; known: {', '.join(CATEGORIES)}")

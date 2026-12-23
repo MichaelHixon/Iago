@@ -443,6 +443,7 @@ def test_ollama_chat_fn_applies_default_timeout_and_num_predict(monkeypatch):
     from iago.config import DEFAULT_AGENT_GEN_TIMEOUT, DEFAULT_AGENT_NUM_PREDICT
 
     monkeypatch.setattr(ollama, "Client", _FakeOllamaClient)
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
     fn = ollama_chat_fn("m")
     fn([{"role": "user", "content": "hi"}], [], {})
     assert _FakeOllamaClient.last_init.get("timeout") == DEFAULT_AGENT_GEN_TIMEOUT
@@ -454,6 +455,7 @@ def test_ollama_chat_fn_caller_num_predict_overrides_default(monkeypatch):
     from iago.agent_run import ollama_chat_fn
 
     monkeypatch.setattr(ollama, "Client", _FakeOllamaClient)
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
     fn = ollama_chat_fn("m", num_predict=99)
     fn([], [], {"num_predict": 7})  # a caller's explicit cap wins over the builder default
     assert _FakeOllamaClient.last_options["num_predict"] == 7
@@ -465,6 +467,7 @@ def test_ollama_chat_fn_nonpositive_timeout_disables_wall_clock(monkeypatch):
 
     _FakeOllamaClient.last_init = {}
     monkeypatch.setattr(ollama, "Client", _FakeOllamaClient)
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
     fn = ollama_chat_fn("m", timeout=0)
     fn([], [], {})
     assert "timeout" not in _FakeOllamaClient.last_init  # opt-out honored
@@ -495,6 +498,7 @@ def test_ollama_chat_fn_raises_loudly_on_token_cap_truncation(monkeypatch):
     from iago.agent_run import ollama_chat_fn
 
     monkeypatch.setattr(ollama, "Client", _FakeOllamaClient)
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
     _FakeOllamaClient.done_reason = "length"
     try:
         fn = ollama_chat_fn("m")
@@ -511,6 +515,7 @@ def test_ollama_chat_fn_normal_stop_is_not_truncation(monkeypatch):
     from iago.agent_run import ollama_chat_fn
 
     monkeypatch.setattr(ollama, "Client", _FakeOllamaClient)
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
     _FakeOllamaClient.done_reason = "stop"
     fn = ollama_chat_fn("m")
     msg = fn([], [], {})

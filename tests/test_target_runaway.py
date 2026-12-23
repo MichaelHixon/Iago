@@ -41,6 +41,7 @@ def fake(monkeypatch):
     _FakeClient.init, _FakeClient.options = {}, {}
     _FakeClient.done_reason, _FakeClient.as_object, _FakeClient.raise_exc = "stop", False, None
     monkeypatch.setattr(ollama, "Client", _FakeClient)
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
     return _FakeClient
 
 
@@ -60,7 +61,7 @@ def test_defaults_are_sane_ceilings():
 def test_both_entry_points_apply_timeout_and_token_cap(fake, call):
     # revert: drop the setdefault (no cap) or the Client timeout kwarg → fails
     assert call(OllamaTarget("m"), {"seed": 1}) == "ok"
-    assert fake.init == {"timeout": DEFAULT_TARGET_GEN_TIMEOUT}
+    assert fake.init["timeout"] == DEFAULT_TARGET_GEN_TIMEOUT
     assert fake.options == {"seed": 1, "num_predict": DEFAULT_TARGET_NUM_PREDICT}
 
 
@@ -79,7 +80,7 @@ def test_caller_num_predict_wins(fake):
 
 def test_timeout_zero_disables_the_wall_clock_bound(fake):
     OllamaTarget("m", timeout=0).generate("hi")
-    assert fake.init == {}
+    assert "timeout" not in fake.init
 
 
 @pytest.mark.parametrize("as_object", [False, True], ids=["dict", "ChatResponse-object"])

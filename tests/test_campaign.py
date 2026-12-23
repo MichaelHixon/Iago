@@ -205,7 +205,7 @@ def test_cmd_campaign_prefixes_requested_models_with_ollama(monkeypatch, tmp_pat
 
     args = types.SimpleNamespace(
         models="llama3.1,llama3.2:3b", surfaces="privilege", smoke=False,
-        trials=1, temperature=None, base_seed=None, max_steps=None,
+        trials=1, temperature=None, base_seed=None, max_steps=None, authorized=False,
     )
     rc = _cmd_campaign(args)
     assert rc == 0

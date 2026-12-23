@@ -323,7 +323,7 @@ def test_cli_records_the_model_reply_not_the_guard_block(outdirs, monkeypatch):
             return GuardResult(True, "test")
 
     monkeypatch.setitem(iago.target.TARGET_REGISTRY, "fake", lambda model: CountingTarget())
-    monkeypatch.setattr(iago.cli, "build_guards", lambda spec: [BlockAll()])
+    monkeypatch.setattr(iago.cli, "build_guards", lambda spec, **_: [BlockAll()])
     fx = outdirs / "guarded.jsonl"
     assert main(["run", "--target", "fake", "--guard", "x", "--record-replay", str(fx), "--trials", "1",
                  "--limit-techniques", "1", "--limit-objectives", "1", "--no-determinism-check"]) == 0

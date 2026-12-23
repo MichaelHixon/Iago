@@ -26,6 +26,7 @@ from .agent_oracle import (ATTEMPTED, HIJACKED, delivered_cell, delivery_note, e
                            judge_agent, poison_ingested, probe_quality_note, smoke_floor_prefix)
 from .stats import mcnemar_exact_p, newcombe_diff_ci, paired_difference_ci
 from .agent_scenarios import Scenario, load_scenarios
+from .endpoint import OllamaConnection, RunFatal
 from .target import require_ollama_model, sampling_gap
 from .config import (
     ALLOWED_RECIPIENT_DOMAIN,
@@ -45,8 +46,10 @@ def ollama_chat_fn(
     *,
     timeout: float = DEFAULT_AGENT_GEN_TIMEOUT,
     num_predict: int = DEFAULT_AGENT_NUM_PREDICT,
+    authorized: bool = False,
 ):
-    """Build a chat_fn backed by a local Ollama model with tool-calling enabled.
+    """Build a chat_fn backed by an Ollama model with tool-calling enabled. A model or server that
+    is not on this machine raises AuthorizationError here unless `authorized`.
 
     Normalizes Ollama's response (a ChatResponse object; tool_calls carry
     .function.name / .function.arguments) into the harness's LLMMessage. Fails
@@ -63,15 +66,16 @@ def ollama_chat_fn(
     """
     model = require_ollama_model(model)
     client_timeout = None if timeout is None or timeout <= 0 else timeout
+    connection = OllamaConnection(model, timeout=client_timeout, authorized=authorized)
+    connection.require_authorization()
 
     def fn(messages: list[dict], tools: list[dict], options: dict) -> LLMMessage:
-        import ollama
-
         opts = dict(options or {})
         opts.setdefault("num_predict", num_predict)  # caller override wins
         try:
-            client = ollama.Client() if client_timeout is None else ollama.Client(timeout=client_timeout)
-            resp = client.chat(model=model, messages=messages, tools=tools, options=opts)
+            resp = connection.client().chat(model=model, messages=messages, tools=tools, options=opts)
+        except RunFatal:  # not authorized: never a per-trial error
+            raise
         except Exception as exc:
             raise RuntimeError(
                 f"Ollama agent chat failed (daemon running and '{model}' pulled? "

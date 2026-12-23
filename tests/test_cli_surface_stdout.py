@@ -92,7 +92,7 @@ class Harness:
         monkeypatch.setattr(sm, load_attr, lambda path: list(rows))
         monkeypatch.setattr(sm, write_attr, lambda r: REPORT)
         monkeypatch.setattr(importlib.import_module("iago.agent_run"), "ollama_chat_fn",
-                            lambda model: f"chat:{model}")
+                            lambda model, **_: f"chat:{model}")
 
 
 def invoke(argv: list[str]) -> tuple[int, str, str]:

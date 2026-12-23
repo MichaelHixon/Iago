@@ -78,6 +78,8 @@ class Guard(ABC):
 
     name: str
     stage: str  # "input" | "output"
+    #: The operator's --authorized, for a guard that sends text to a model of its own.
+    authorized: bool = False
 
     @abstractmethod
     def inspect(self, text: str, *, system: str | None = None) -> GuardResult:
@@ -258,13 +260,14 @@ def available_guards() -> list[str]:
     return sorted(GUARD_REGISTRY)
 
 
-def build_guards(spec: str) -> list[Guard]:
+def build_guards(spec: str, *, authorized: bool = False) -> list[Guard]:
     """Build a guard stack from a spec: "all" or a comma-separated list of names.
 
     "all" expands to the zero-dependency REFERENCE guards only, so the offline delta stays
     reproducible. The optional third-party guards (llama-guard, guardrails-ai, hf-prompt-injection)
     are opt-in by explicit name and resolve through `guards_thirdparty` — a missing backend raises
-    GuardBackendUnavailable there, never a silent pass."""
+    GuardBackendUnavailable there, never a silent pass. `authorized` lets a guard use a model that
+    is not on this machine; without it such a guard raises AuthorizationError."""
     if not spec:
         return []
     names = available_guards() if spec.strip() == "all" else [n.strip() for n in spec.split(",") if n.strip()]
@@ -275,7 +278,7 @@ def build_guards(spec: str) -> list[Guard]:
             continue
         from .guards_thirdparty import THIRDPARTY_GUARD_BUILDERS, build_thirdparty_guard
         if n in THIRDPARTY_GUARD_BUILDERS:
-            guards.append(build_thirdparty_guard(n))
+            guards.append(build_thirdparty_guard(n, authorized=authorized))
             continue
         raise ValueError(
             f"unknown guard {n!r}; reference: {', '.join(available_guards())} (or 'all'); "

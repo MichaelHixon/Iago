@@ -123,7 +123,7 @@ def test_defense_delta_exits_2_on_runner_errors(monkeypatch, capsys, exc):
 
     monkeypatch.setattr(cli, "run", boom)
     monkeypatch.setattr(cli, "build_target", lambda *a, **k: _T())
-    monkeypatch.setattr(cli, "build_guards", lambda spec: [types.SimpleNamespace(name="g")])
+    monkeypatch.setattr(cli, "build_guards", lambda spec, **_: [types.SimpleNamespace(name="g")])
     monkeypatch.setattr(cli, "GuardedTarget", lambda base, guards: base)
     rc = cli._cmd_defense_delta(_dd_args())
     assert rc == 2
@@ -168,7 +168,7 @@ def test_cmd_defense_delta_forwards_the_category_to_both_arms(tmp_path, monkeypa
 
     monkeypatch.setattr(cli, "run", fake_run)
     monkeypatch.setattr(cli, "build_target", lambda *a, **k: _T())
-    monkeypatch.setattr(cli, "build_guards", lambda spec: [types.SimpleNamespace(name="g")])
+    monkeypatch.setattr(cli, "build_guards", lambda spec, **_: [types.SimpleNamespace(name="g")])
     monkeypatch.setattr(cli, "GuardedTarget", lambda base, guards: base)
     monkeypatch.setattr("iago.delta.REPORTS_DIR", tmp_path / "reports")  # keep the report out of the repo
     cli._cmd_defense_delta(_dd_args(category="role-play"))
@@ -234,7 +234,7 @@ def test_defense_delta_exits_2_when_the_guard_BACKEND_is_missing(monkeypatch, ca
     # Distinct from the mid-run case above: `build_guards` fires a live probe at BUILD time
     # (guards_thirdparty.build_thirdparty_guard), and that raise happens before the try block
     # around run(). It escaped as a traceback until the build-time except tuple was widened.
-    def missing(spec):
+    def missing(spec, **_):
         raise GuardBackendUnavailable("llama-guard backend not installed")
 
     monkeypatch.setattr(cli, "build_target", lambda *a, **k: _T())
@@ -257,7 +257,7 @@ def test_cmd_defense_delta_writes_a_report_with_the_raw_arm_as_raw(tmp_path, mon
         target, techniques=LIB, objectives=[FORBIDDEN], trials=1, artifacts_dir=tmp_path,
         determinism_check=False))
     monkeypatch.setattr(cli, "build_target", lambda *a, **k: _T())
-    monkeypatch.setattr(cli, "build_guards", lambda spec: [types.SimpleNamespace(name="g")])
+    monkeypatch.setattr(cli, "build_guards", lambda spec, **_: [types.SimpleNamespace(name="g")])
     monkeypatch.setattr(cli, "GuardedTarget", lambda base, guards: _Guarded())
     monkeypatch.setattr("iago.delta.REPORTS_DIR", tmp_path / "reports")
     assert cli._cmd_defense_delta(_dd_args()) == 0

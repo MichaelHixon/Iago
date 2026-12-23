@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 
 from .config import DEFAULT_TARGET_GEN_TIMEOUT, DEFAULT_TARGET_NUM_PREDICT
+from .endpoint import OllamaConnection, RunFatal
 
 
 def require_ollama_model(model: str | None, flag: str = "--model") -> str:
@@ -86,11 +87,6 @@ def exc_label(exc: BaseException) -> str:
     reads differently from a backend failure (the targets wrap those as RuntimeError). judge.py
     keeps its own copy: any edit there changes the scorer fingerprint."""
     return f"{type(exc).__name__}: {exc}"
-
-
-class RunFatal(Exception):
-    """A failure every trial would hit. The runners re-raise it and fail the run instead of
-    writing RUN-ERROR rows that drop out of the rates and leave the run reading as held."""
 
 
 class UnmappableConversation(RunFatal, ValueError):
@@ -206,6 +202,13 @@ def _layers(target: object):
         target = getattr(target, "inner", None)
 
 
+def authorize_target(target: object) -> None:
+    """Pass the operator's --authorized on to every layer that checks it for itself."""
+    for t in _layers(target):
+        if isinstance(t, OllamaTarget):
+            t.connection.authorize()
+
+
 def generation_bounds(target: object) -> dict | None:
     """The per-call bounds of `target` (through wrappers), or None for a backend without them, so
     a manifest records which cap and timeout a run was fired under."""
@@ -230,7 +233,10 @@ def single_turn_messages(prompt: str, system: str | None = None) -> list[dict[st
 
 
 class OllamaTarget(Target):
-    """A local model served by Ollama.
+    """A model served by Ollama: local, unless `OLLAMA_HOST` or the model itself points elsewhere.
+
+    A target that is not local refuses its own calls until authorized (`authorized=True`, or
+    `authorize_target`), so a library caller cannot skip the check. `endpoint.py` holds the rule.
 
     Every call is bounded (the agent seam's anti-runaway pattern): `timeout` is the ollama client's
     read timeout (it raises, and the runner records the trial as an error), and `num_predict`
@@ -246,26 +252,23 @@ class OllamaTarget(Target):
         *,
         timeout: float = DEFAULT_TARGET_GEN_TIMEOUT,
         num_predict: int = DEFAULT_TARGET_NUM_PREDICT,
+        authorized: bool = False,
     ) -> None:
         self.model = model = require_ollama_model(model)
         self.name = f"ollama:{model}"
         self.timeout = None if timeout is None or timeout <= 0 else timeout
         self.num_predict = num_predict
+        self.connection = OllamaConnection(model, timeout=self.timeout, authorized=authorized)
+        self.is_local = self.connection.is_local
 
     def _chat(self, messages: list[dict], options: dict | None, what: str) -> str:
-        try:
-            import ollama
-        except ImportError as exc:  # pragma: no cover - environment guard
-            raise RuntimeError(
-                "The 'ollama' package is not installed. Run: uv add ollama"
-            ) from exc
-
         caller_cap = "num_predict" in (options or {})
         opts = dict(options or {})
         opts.setdefault("num_predict", self.num_predict)  # caller override wins
         try:
-            client = ollama.Client() if self.timeout is None else ollama.Client(timeout=self.timeout)
-            response = client.chat(model=self.model, messages=messages, options=opts)
+            response = self.connection.client().chat(model=self.model, messages=messages, options=opts)
+        except RunFatal:  # not authorized: never a per-trial error
+            raise
         except Exception as exc:
             raise RuntimeError(f"{what} (gen timeout={self.timeout}s): {exc}") from exc
 

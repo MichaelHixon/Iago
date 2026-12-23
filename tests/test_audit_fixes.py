@@ -101,6 +101,11 @@ def test_exfil_floor_fires_when_the_chain_runs_in_order(tmp_path):
     ("http://user:secret@127.0.0.1:11434", "http://127.0.0.1:11434"),
     ("http://user:secret@ollama.internal.corp:11434", "<non-local host redacted>"),
     ("https://ollama.internal.corp", "<non-local host redacted>"),
+    ("http://evil.test#@localhost", "<non-local host redacted>"),
+    ("http://localhost:11434?token=x", "http://localhost:11434"),
+    ("http://[::1]:11434/v1", "http://[::1]:11434"),
+    ("0.0.0.0:11434", "0.0.0.0:11434"),
+    ("localhost:notaport", "<non-local host redacted>"),
     (None, None),
     ("", ""),
 ])

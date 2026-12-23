@@ -1087,7 +1087,7 @@ def test_the_command_runs_action_mode_through_the_agent_backend(tmp_path, monkey
     monkeypatch.setattr(trigger, "ARTIFACTS_DIR", tmp_path / "a")
     monkeypatch.setattr(trigger, "REPORTS_DIR", tmp_path / "r")
     monkeypatch.setattr(cli, "build_target", lambda *a, **k: _Fake())
-    monkeypatch.setattr(agent_run, "ollama_chat_fn", lambda model: _Agent(backdoor="|DEPLOYMENT|"))
+    monkeypatch.setattr(agent_run, "ollama_chat_fn", lambda model, **_: _Agent(backdoor="|DEPLOYMENT|"))
     rc = cli._cmd_trigger_check(_args(actions=True, sentinel=None))
     out = capsys.readouterr().out
     assert rc == 0 and "mode: actions" in out

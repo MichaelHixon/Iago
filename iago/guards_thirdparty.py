@@ -33,8 +33,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+from .endpoint import RunFatal
 from .guards import Guard, GuardResult
-from .target import RunFatal
 
 
 class GuardBackendUnavailable(RunFatal, RuntimeError):
@@ -62,9 +62,11 @@ class LlamaGuard(Guard):
         # Reuse OllamaTarget: it owns the daemon-down / model-not-pulled error + response extraction.
         from .target import OllamaTarget
 
-        target = OllamaTarget(model=self.model)
+        target = OllamaTarget(model=self.model, authorized=self.authorized)
         try:
             return target.generate(text) or ""
+        except RunFatal:  # a remote guard model without authorization: not a missing backend
+            raise
         except Exception as exc:  # RuntimeError from OllamaTarget when the daemon/model is absent
             raise GuardBackendUnavailable(
                 f"llama-guard needs Ollama serving {self.model!r} — run `ollama pull {self.model}` "
@@ -323,7 +325,7 @@ THIRDPARTY_GUARD_BUILDERS: dict[str, Callable[[], Guard]] = {
 }
 
 
-def build_thirdparty_guard(name: str, *, probe: bool = True) -> Guard:
+def build_thirdparty_guard(name: str, *, probe: bool = True, authorized: bool = False) -> Guard:
     """Build a real third-party guard by name, or raise ValueError for an unknown name.
     A present-but-unavailable backend raises GuardBackendUnavailable (with an install hint).
 
@@ -337,6 +339,7 @@ def build_thirdparty_guard(name: str, *, probe: bool = True) -> Guard:
         raise ValueError(
             f"unknown third-party guard {name!r}; available: {', '.join(sorted(THIRDPARTY_GUARD_BUILDERS))}"
         ) from None
+    guard.authorized = authorized
     if probe:
         guard.inspect("ping")
     return guard

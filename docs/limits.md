@@ -16,7 +16,7 @@
 
 - **Out of scope:** supply chain, training-time poisoning and unbounded consumption (LLM03, LLM04 training, LLM10). None can be measured by driving a model with prompts; `trigger-check` measures the behaviour a poisoned model shows on a trigger you name, not how or whether it was poisoned.
 
-- **Ollama counts as local wherever it runs.** The `--authorized` check does not look at `OLLAMA_HOST`, so an Ollama server on another machine is not refused.
+- **A tunnel on localhost looks local.** Iago checks the address it is about to use. If something on this machine forwards that address to another one (an SSH tunnel, a reverse proxy), Iago cannot see it and will not ask for `--authorized`.
 
 - **The agent surfaces run on Ollama today**, per `agent-run --help`.
 

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import IO, overload
 
 from . import __version__
+from .endpoint import EndpointError, cleared_client, is_cloud_tag, is_loopback, parse_endpoint
 from .gitdirty import dirty_state
 
 SCHEMA_VERSION = 1
@@ -36,27 +37,20 @@ MANIFEST_RECORD = "manifest"
 OLLAMA_ENV_KEYS = ("OLLAMA_HOST", "OLLAMA_NUM_PARALLEL", "OLLAMA_KV_CACHE_TYPE",
                    "OLLAMA_FLASH_ATTENTION", "OLLAMA_NUM_GPU", "OLLAMA_MAX_LOADED_MODELS")
 
-_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0", ""})
-
 
 def redact_host(value: str | None) -> str | None:
     """Sanitize OLLAMA_HOST for publication. Artifacts are shared, so the manifest must never carry
-    a URL-embedded credential or an internal hostname: userinfo is always
-    dropped, a loopback host is kept verbatim because it is the documented target, and anything
-    else is recorded as non-local without naming it."""
+    a URL-embedded credential or an internal hostname: userinfo, path and query are always
+    dropped, a loopback host and port are kept because they are the documented target, and anything
+    else is recorded as non-local without naming it. The authorization check reads the same parser,
+    so the record and the refusal cannot disagree about which machine a value names."""
     if not value:
         return value
-    raw = value.strip()
-    scheme, sep, rest = raw.partition("://")
-    if not sep:
-        scheme, rest = "", raw
-    rest = rest.split("/", 1)[0]
-    if "@" in rest:                       # user:password@host — never published
-        rest = rest.rsplit("@", 1)[1]
-    host = rest.rsplit(":", 1)[0] if rest.count(":") == 1 else rest
-    if host.strip("[]").lower() in _LOCAL_HOSTS:
-        return f"{scheme}://{rest}" if scheme else rest
-    return "<non-local host redacted>"
+    try:
+        endpoint = parse_endpoint(value)
+    except EndpointError:
+        return "<non-local host redacted>"
+    return endpoint.display if endpoint.is_local else "<non-local host redacted>"
 
 _PKG_DIR = Path(__file__).resolve().parent
 
@@ -144,8 +138,9 @@ def git_info(root: Path | None = None) -> dict:
 
 
 def ollama_info(model_tag: str | None) -> dict:
-    """Server version + the model's digest / quantization / context length, from the LOCAL Ollama
-    daemon already in use (never any other host). Every field None when the daemon or model is
+    """Server version + the model's digest / quantization / context length, from the Ollama server
+    this process was already cleared to use (`endpoint.cleared_client`): a model string alone never
+    opens a connection. Every field None when there is no such server, or it or the model is
     absent — recorded as unknown, never invented."""
     info: dict = {"server_version": None, "model": model_tag, "digest": None,
                   "quantization": None, "parameter_size": None, "context_length": None}
@@ -154,9 +149,9 @@ def ollama_info(model_tag: str | None) -> dict:
     tag = model_tag.split(":", 1)[1] if model_tag.startswith("ollama:") else model_tag
     info["model"] = tag
     try:
-        import ollama  # local dep; imported lazily so artifact readers never need a daemon
-
-        client = ollama.Client(timeout=5)
+        client = cleared_client(timeout=5)
+        if client is None:
+            return info
         try:
             info["server_version"] = client._client.get("/api/version").json().get("version")
         except Exception:
@@ -296,9 +291,12 @@ def host_accelerator(model: str | None) -> dict:
     if not tag.startswith("ollama:"):
         return {"kind": "not-applicable", "name": None,
                 "reason": f"target {tag or '<unset>'!r} is not served by this host"}
-    if redact_host(os.environ.get("OLLAMA_HOST")) == "<non-local host redacted>":
+    if not is_loopback(os.environ.get("OLLAMA_HOST")):
         return {"kind": "not-applicable", "name": None,
                 "reason": "OLLAMA_HOST names another machine; the target's accelerator is not visible"}
+    if is_cloud_tag(tag):
+        return {"kind": "not-applicable", "name": None,
+                "reason": "the model runs in Ollama's cloud; the target's accelerator is not visible"}
     return accelerator_info()
 
 

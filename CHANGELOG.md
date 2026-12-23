@@ -9,6 +9,8 @@
 - **`iago compare` refuses unequal sampling.** Artifacts that sampled at different temperatures (one at the model's default because its target dropped `temperature`, or two different recorded values) exit 2 unless `--allow-sampling-mismatch` is passed; with it, the comparison is labelled "configured-system comparison (unequal sampling): not a model ranking".
 - **`anthropic<1`.** Capped until the probe is tested against SDK 1.x.
 
+- **A remote Ollama needs `--authorized`.** When `OLLAMA_HOST` names another machine, or the model is one Ollama serves from its cloud (a `-cloud` or `:cloud` tag, or a cloud model under another name), every command that uses Ollama exits 2 and sends no prompt. That includes the `--attacker-model` and the `llama-guard` model. The agent `*-run` commands and `campaign` gain the flag, and library callers get the same refusal as an `AuthorizationError`. Ollama requests no longer follow redirects or use proxy settings from the environment. **The `agent-run` `judge_id` changes**, because it fingerprints `agent_run.py`; the scoring is the same, but `iago compare` will not mix new and old `agent-run` artifacts by default.
+
 ### Fixed
 
 - **An agent-surface run whose every row was a run error crashed with `KeyError: 'objective_kind'`** in the nothing-measured check (agent rows carry no objective kind); it now exits 1 with the RUN-ERROR count.
