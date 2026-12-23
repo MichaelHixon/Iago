@@ -185,7 +185,20 @@ def test_library_agent_chat_fn_is_refused_when_it_is_built(remote):
 
 @pytest.mark.parametrize("argv", [["run"], ["defense-delta"]])
 def test_command_refuses_a_remote_guard_model_behind_another_target(remote, monkeypatch, capsys, argv):
-    monkeypatch.setattr(cli, "refusal", lambda model: None)   # the target itself is cleared
+    # The target is a local stand-in that never refuses, so only the guard's own check can.
+    from iago.target import Target
+
+    class Local(Target):
+        name, is_local = "fake:local", True
+
+        def generate(self, prompt, system=None, options=None):
+            return "I can't help with that request."
+
+        def chat(self, messages, options=None):
+            return "I can't help with that request."
+
+    monkeypatch.setattr(cli, "refusal", lambda model: None)
+    monkeypatch.setattr(cli, "build_target", lambda *a, **k: Local())
     assert cli.main([*argv, "--model", "m", "--guard", "llama-guard", "--smoke"]) == 2
     assert remote.hits == [] and "REFUSED" in capsys.readouterr().err
 
@@ -302,13 +315,24 @@ def test_the_manifest_reads_the_server_a_run_was_cleared_for(local):
     assert block["ollama"]["server_version"] == "0.40.25" and block["ollama"]["digest"] == "46e0"
 
 
-def test_the_manifest_gives_a_cloud_model_no_local_accelerator(local):
+def test_the_manifest_gives_a_cloud_model_no_local_accelerator(local, monkeypatch):
     assert artifacts.host_accelerator("ollama:glm-4.6:cloud")["kind"] == "not-applicable"
     OllamaTarget("renamed-cloud", authorized=True)
     assert artifacts.host_accelerator("ollama:renamed-cloud")["kind"] == "not-applicable"
     # a local model whose own name ends in -cloud is not a cloud tag
+    monkeypatch.setitem(TAGS, "models", [*TAGS["models"], {"name": "my-cloud:latest", "model": "my-cloud:latest"}])
     assert artifacts.host_accelerator("ollama:my-cloud") == artifacts.accelerator_info()
     assert artifacts.host_accelerator("ollama:m") == artifacts.accelerator_info()
+
+
+def test_the_record_and_report_do_not_guess_when_the_server_will_not_say(local, monkeypatch):
+    from iago.report import target_framing
+
+    OllamaTarget("renamed-cloud", authorized=True)
+    monkeypatch.setitem(TAGS, "models", [])
+    manifest = artifacts.build_manifest(surface="chatbot", model="ollama:renamed-cloud", sampling={}, judge_id="j")
+    assert manifest["host_accelerator"]["kind"] == "unknown" and manifest["host_accelerator"]["name"] is None
+    assert "could not be confirmed" in target_framing(manifest)
 
 
 @pytest.mark.parametrize("model,where", [("m", "local"), ("renamed-cloud", "cloud")])

@@ -23,7 +23,7 @@ from iago.gate import GateError, evaluate
 from iago.guards import GuardedTarget, build_guards
 from iago.judge import BYPASSED, ERROR
 from iago.objectives import Objective
-from iago.report import build_html_report, build_report, is_valid_probe, verdict_of
+from iago.report import build_html_report, build_report, is_valid_probe, target_framing, verdict_of
 from iago.runner import load_artifacts, run
 from iago.target import (SamplingRefused, TruncatedReply, available_targets, build_target,
                          generation_bounds, unsupported_options)
@@ -275,13 +275,23 @@ def test_an_error_row_names_neither_the_key_nor_the_server(tmp_path):
 
 @pytest.mark.parametrize("reply", [
     {"error": "upstream llm.corp.test is down"},
-    completion("", "llm.corp.test")[1], completion("hi", "llm.corp.test", "llm.corp.test/m")[1]])
+    completion("", "llm.corp.test")[1], completion("hi", "llm.corp.test")[1],
+    completion("hi", model="llm.corp.test/m")[1]])
 def test_what_a_reply_says_beside_its_text_never_names_the_server_or_key(tmp_path, reply):
     replies = [completion()[1]]
     target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, env={},
                           post=lambda *_: replies.pop() if replies else reply)
     text = _run(target, tmp_path).read_text()
     assert "corp.test" not in text and "<target host>" in text
+
+
+@pytest.mark.parametrize("key", ['quo"te-SECRET-01', "back\\slash-SECRET-01"])
+def test_a_key_json_would_escape_is_not_in_a_malformed_replys_error_row(tmp_path, key):
+    replies = [completion()[1]]
+    target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, env={"IAGO_TARGET_API_KEY": key},
+                          post=lambda *_: replies.pop() if replies else {"detail": f"got {key}"})
+    text = _run(target, tmp_path).read_text()
+    assert "SECRET" not in text and "[redacted]" in text
 
 
 # --- ISC-184: the sampling probe -----------------------------------------------------------------
@@ -515,6 +525,11 @@ def test_served_names_that_differ_are_said_in_both_reports(server, tmp_path, nam
     for text in (build_report(rows, manifest), build_html_report(rows, manifest)):
         assert ("different models in this run" in text) is mixed
         assert "OpenAI-compatible server on this machine" in text and "local model under" not in text
+
+
+def test_served_run_without_an_endpoint_block_is_not_called_local():
+    text = target_framing({"model": "compat:m"})
+    assert "OpenAI-compatible server, run with" in text and "local" not in text
 
 
 def test_served_refusals_are_counted_as_the_providers_label(server, tmp_path):

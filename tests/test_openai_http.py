@@ -92,6 +92,17 @@ def test_the_key_is_redacted_from_the_kept_body_too(serve, spelling):
     assert "SECRET" not in exc.value.body + str(exc.value) and "[redacted]" in exc.value.body
 
 
+@pytest.mark.parametrize("key", ['quo"te-SECRET-01', "back\\slash-SECRET-01", 'all"three\\of/them-SECRET'])
+def test_a_key_json_would_escape_is_redacted_in_every_spelling(serve, key):
+    inner = json.dumps({"seen": key})
+    for body in (key, json.dumps({"error": key}), json.dumps({"error": inner}),
+                 json.dumps({"error": key}).replace("S", "\\u0053")):
+        url, _ = serve(400, body.encode())
+        with pytest.raises(OpenAIHTTPError) as exc:
+            http_post(url, {"Authorization": f"Bearer {key}"}, {})
+        assert "SECRET" not in exc.value.body + str(exc.value) and "[redacted]" in exc.value.body
+
+
 def test_redaction_happens_before_the_cut():
     assert "SECRET" not in redact("x" * 10 + KEY, KEY, 25)
 

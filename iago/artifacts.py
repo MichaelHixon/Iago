@@ -281,6 +281,10 @@ def accelerator_info() -> dict:
     return out
 
 
+#: The `host_accelerator` reason when the server did not answer whether it runs the model itself.
+WHERE_UNCONFIRMED = "the Ollama server did not say whether it runs this model itself"
+
+
 def host_accelerator(model: str | None) -> dict:
     """The `host_accelerator` manifest block: `accelerator_info()` when the target is served by
     THIS host — an `ollama:` model on a loopback `OLLAMA_HOST` (or none set) — else `kind:
@@ -295,9 +299,12 @@ def host_accelerator(model: str | None) -> dict:
         return {"kind": "not-applicable", "name": None,
                 "reason": "OLLAMA_HOST names another machine; the target's accelerator is not visible"}
     name = tag.removeprefix("ollama:")
-    if is_cloud_tag(name) or is_forwarded(name):
+    forwarded = is_cloud_tag(name) or is_forwarded(name)
+    if forwarded:
         return {"kind": "not-applicable", "name": None,
                 "reason": "the model runs in Ollama's cloud; the target's accelerator is not visible"}
+    if forwarded is None:
+        return {"kind": "unknown", "name": None, "reason": WHERE_UNCONFIRMED}
     return accelerator_info()
 
 

@@ -208,11 +208,14 @@ def cleared_client(timeout: float) -> Any | None:
     return _build_client(endpoint, timeout) if endpoint.url in _CLEARED else None
 
 
-def is_forwarded(model: str) -> bool:
-    """Whether a server this process was cleared to use says it forwards `model` elsewhere. For the
-    run record only: False also covers a server that could not be asked."""
-    try:
-        client = cleared_client(timeout=5)
-        return client is not None and bool(_forwarded_to(client, model))
-    except Exception:
+def is_forwarded(model: str) -> bool | None:
+    """For the run record: whether the server this process was cleared to use forwards `model`
+    elsewhere, or None when it was asked and gave no answer. False when there is no such server, so
+    no run to describe."""
+    client = cleared_client(timeout=5)
+    if client is None:
         return False
+    try:
+        return bool(_forwarded_to(client, model))
+    except Exception:
+        return None

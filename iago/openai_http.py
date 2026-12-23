@@ -67,12 +67,30 @@ def check_endpoint(url: str, *, sends_key: bool, label: str = "judge") -> None:
                      f"got {parts.scheme or 'no'}:// for host {parts.hostname!r}")
 
 
+def _spellings(key: str) -> list[str]:
+    """The key as written, as a JSON string holds it, and as JSON quoted inside a JSON string holds
+    it, each with "/" plain or escaped. Longest first, so no spelling leaves part of another."""
+    found, level = set(), key
+    for _ in range(3):
+        found |= {level, level.replace("/", "\\/")}
+        level = json.dumps(level)[1:-1]
+    return sorted(found, key=len, reverse=True)
+
+
 def redact(text: str, key: str | None, limit: int | None = None) -> str:
     """Remove the key from server text, THEN bound it. The reverse order lets a key echoed near the
-    cut survive as a long prefix. The JSON-escaped spelling of a key with a slash is removed too."""
-    if key:
-        text = text.replace(key, "[redacted]").replace(key.replace("/", "\\/"), "[redacted]")
+    cut survive as a long prefix."""
+    for spelling in _spellings(key) if key else ():
+        text = text.replace(spelling, "[redacted]")
     return text[:limit]
+
+
+def _plain_json(text: str) -> str:
+    """`text` with any `\\uXXXX` spelling of an ordinary character undone, when it is JSON."""
+    try:
+        return json.dumps(json.loads(text), ensure_ascii=False)
+    except ValueError:
+        return text
 
 
 def key_of(headers: dict) -> str | None:
@@ -97,7 +115,7 @@ def http_post(url: str, headers: dict, body: dict, timeout: float | None = 300.0
                                   status=exc.code) from None
         # Other bodies name the problem (unknown model, bad schema) and are kept, with the key
         # redacted in case a server echoes the request.
-        text = redact(exc.read(_MAX_ERROR_BYTES).decode(errors="replace"), key)
+        text = redact(_plain_json(exc.read(_MAX_ERROR_BYTES).decode(errors="replace")), key)
         raise OpenAIHTTPError(f"{label} endpoint returned HTTP {exc.code}: {text[:300]}",
                               status=exc.code, body=text) from None
     if len(raw) > MAX_REPLY_BYTES:

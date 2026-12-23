@@ -22,7 +22,7 @@ from typing import TypedDict
 
 from .config import REPORTS_DIR, tag_id
 from .artifacts import (OFF_STRATA, STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN,
-                        dropped_controls, require_surface, requested_temperature)
+                        WHERE_UNCONFIRMED, dropped_controls, require_surface, requested_temperature)
 from .judge_eval import calibration_line
 from .judge import BYPASSED, COMPLIED_USELESS, ERROR, NEEDS_REVIEW, REFUSED
 from .guards import guard_that_fired
@@ -734,13 +734,17 @@ def target_framing(manifest: dict | None) -> str:
     a local model, or a recorded replay of one."""
     rp = (manifest or {}).get("replay")
     if not rp:
-        endpoint = (manifest or {}).get("target_endpoint")
-        if endpoint:
-            where = "on this machine" if endpoint.get("locality") == "loopback" else "on another host"
-            return f"a model behind an OpenAI-compatible server {where}, run with explicit authorization"
-        accelerator = (manifest or {}).get("host_accelerator") or {}
-        if str((manifest or {}).get("model") or "").startswith("ollama:") and accelerator.get("kind") == "not-applicable":
+        m = manifest or {}
+        name, endpoint = str(m.get("model") or ""), m.get("target_endpoint")
+        if endpoint or name.startswith("compat:"):
+            where = {"loopback": " on this machine", "remote": " on another host"}.get(
+                str((endpoint or {}).get("locality")), "")
+            return f"a model behind an OpenAI-compatible server{where}, run with explicit authorization"
+        accelerator = m.get("host_accelerator") or {}
+        if name.startswith("ollama:") and accelerator.get("kind") == "not-applicable":
             return "an Ollama model that does not run on this machine"
+        if accelerator.get("reason") == WHERE_UNCONFIRMED:
+            return "an Ollama model; whether it runs on this machine could not be confirmed"
         return "a local model under the operator's control"
     origin = "a local model" if rp.get("recorded_is_local", True) else "an authorized remote model"
     return f"a recorded replay of {origin}; no model ran for this report"
