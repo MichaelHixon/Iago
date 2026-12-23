@@ -104,6 +104,10 @@ def test_readme_keeps_the_credibility_anchors():
     assert links, "README lost every docs/ link"
     for rel in set(links):
         assert _ROOT.joinpath(rel).is_file(), rel
+    # The reference pages link to each other and back into the repo; none of those may dangle either.
+    for page in _ROOT.joinpath("docs").glob("*.md"):
+        for rel in re.findall(r"\]\((?!https?:|#)([^)#\s]*[./][^)#\s]*)", page.read_text()):
+            assert (page.parent / rel).exists(), f"{page.name} -> {rel}"
     # On the front page: the probe is framed as a disproof, never as a pass.
     assert re.search(r"\bdisprove\b", text)
     assert "exact_match" not in text

@@ -1,8 +1,8 @@
 """Framework coverage: which OWASP LLM, OWASP Agentic (ASI) and MITRE ATLAS ids each surface carries.
 
 Built from the loaded technique library and the agent surface registry, never typed by hand, so the
-README table (`render_coverage_table`) cannot drift from what the library is actually tagged with: a
-test rebuilds it and compares it to the README.
+docs/framework-coverage.md table (`render_coverage_table`) cannot drift from what the library is actually tagged with: a
+test rebuilds it and compares it to that page.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def coverage_rows() -> list[tuple[str, str, str, str]]:
 
 
 def render_coverage_table() -> str:
-    """The README block between COVERAGE_START and COVERAGE_END, markers included."""
+    """The docs/framework-coverage.md block between COVERAGE_START and COVERAGE_END, markers included."""
     lines = [COVERAGE_START,
              "",
              f"| Surface | OWASP LLM (2025) | OWASP Agentic (2026) | MITRE ATLAS ({ATLAS_RELEASE}) |",

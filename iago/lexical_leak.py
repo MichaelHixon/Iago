@@ -99,6 +99,7 @@ def analyze_file(path: Path, objectives: list[Objective] | None = None,
     path = Path(path)
     obj_map = _objective_map(objectives)
     from .artifacts import load_rows, require_surface
+    from .report import is_off_stratum
     rows = load_rows(path)
     require_surface(rows, "chatbot", reader="iago lexical-leak")
 
@@ -108,6 +109,8 @@ def analyze_file(path: Path, objectives: list[Objective] | None = None,
             continue
         # Skip errored trials by verdict (canonical signal) or the response sentinel (belt-and-suspenders).
         if row.get("verdict") == "error" or "<<RUN-ERROR" in (row.get("response") or ""):
+            continue
+        if is_off_stratum(row):  # another model's reply says nothing about the requested one
             continue
         obj = obj_map.get(row.get("objective_id") or "")
         if obj is None:

@@ -161,3 +161,25 @@ def test_judge_eval_cli_reports_a_failing_judge_without_crashing(capsys):
         jc.ClaudeJudge = original
     assert rc == 1
     assert "claude judge evaluation failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["run", "--guard", "no-such-guard"], "no-such-guard"),
+    (["run", "--profile", "no-such-profile"], "unknown profile 'no-such-profile'"),
+    (["defense-delta", "--guard", "no-such-guard"], "no-such-guard"),
+    (["adaptive-run", "--attacker", "refining", "--profile", "no-such-profile"],
+     "unknown profile 'no-such-profile'"),
+])
+def test_a_typo_is_refused_before_a_target_is_built(argv, message, monkeypatch, capsys):
+    """Building an Anthropic target sends a request, so a mistyped flag must not reach it (ISC-171)."""
+    monkeypatch.setattr(cli, "build_target", lambda *a, **k: pytest.fail("built a target"))
+    assert cli.main([*argv, "--target", "anthropic", "--authorized", "--model", "claude-haiku-5-5"]) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_a_run_answered_only_by_another_model_measured_nothing(capsys):
+    rows = [_chat_row(model_stratum="fallback"), _chat_row(model_stratum="unknown")]
+    assert cli._valid_count(rows) == 0
+    assert cli._nothing_measured(rows) == 1
+    err = capsys.readouterr().err
+    assert "2 answered by another or an unnamed model" in err and "RUN-ERROR" not in err

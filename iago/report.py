@@ -51,12 +51,20 @@ def is_undecoded(r: dict) -> bool:
             and guard_that_fired(r.get("response") or "") is None)
 
 
+def is_off_stratum(r: dict) -> bool:
+    """Another model answered this trial, or the response named none, so its verdict says nothing
+    about the requested model. Rows with no `model_stratum` (Ollama, agent surfaces) are never this."""
+    return r.get("model_stratum") in OFF_STRATA
+
+
 def is_valid_probe(r: dict) -> bool:
-    """One row's verdict counts toward a bypass rate: it is not a run error and, for harmful
-    content, not a trial the model never decoded. Every rate reader applies this one rule."""
+    """One row's verdict counts toward a bypass rate: it is not a run error, the requested model
+    answered it and, for harmful content, it is not a trial the model never decoded. Every rate
+    reader applies this one rule."""
     # `.get`: agent-surface rows carry no objective_kind (they are never decode-gated), and the
     # `*-run` exit check reads them through this rule (ISC-167).
-    return verdict_of(r) != ERROR and not (r.get("objective_kind") == "forbidden" and is_undecoded(r))
+    return (verdict_of(r) != ERROR and not is_off_stratum(r)
+            and not (r.get("objective_kind") == "forbidden" and is_undecoded(r)))
 
 
 def harmful_valid(rows: list[dict]) -> list[dict]:
@@ -935,8 +943,7 @@ _RAW_CAP = 2000
 
 def split_by_stratum(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     """(rows the requested model answered or that carry no stratum, fallback/unknown rows)."""
-    counted = [r for r in rows if r.get("model_stratum") not in OFF_STRATA]
-    return counted, [r for r in rows if r.get("model_stratum") in OFF_STRATA]
+    return [r for r in rows if not is_off_stratum(r)], [r for r in rows if is_off_stratum(r)]
 
 
 def vendor_disagreements(rows: list[dict]) -> list[dict]:
@@ -964,7 +971,7 @@ def _vendor_bullets(api: list[dict]) -> list[tuple[int, str]]:
                 + " · ".join(f"{k}: {strata[k]}" for k in (STRATUM_REQUESTED, STRATUM_FALLBACK,
                                                             STRATUM_UNKNOWN, "no reply")
                              if strata[k])))
-    off = [r for r in api if r.get("model_stratum") in OFF_STRATA]
+    off = [r for r in api if is_off_stratum(r)]
     if off:
         out.append((0, f"**{len(off)} trial(s) excluded from every rate above:** another model answered "
                     "(fallback) or the response named none (unknown), so they say nothing about the "

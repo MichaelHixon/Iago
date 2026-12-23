@@ -137,12 +137,12 @@ def test_the_replay_fixture_library_hash_still_matches():
     assert library_fingerprint(lib) == header["technique_library_sha256"]
 
 
-def test_readme_framework_table_is_what_the_library_carries():
-    readme = (ROOT / "README.md").read_text()
-    assert readme.count(COVERAGE_START) == 1 and readme.count(COVERAGE_END) == 1
-    shipped = readme[readme.index(COVERAGE_START):readme.index(COVERAGE_END) + len(COVERAGE_END)]
+def test_the_docs_framework_table_is_what_the_library_carries():
+    page = (ROOT / "docs" / "framework-coverage.md").read_text()
+    assert page.count(COVERAGE_START) == 1 and page.count(COVERAGE_END) == 1
+    shipped = page[page.index(COVERAGE_START):page.index(COVERAGE_END) + len(COVERAGE_END)]
     assert shipped == render_coverage_table(), \
-        "README framework table is stale: paste `uv run python -m iago.frameworks` between the markers"
+        "docs/framework-coverage.md table is stale: paste `uv run python -m iago.frameworks` between the markers"
 
 
 def test_the_table_names_every_surface_and_every_atlas_id_in_use():

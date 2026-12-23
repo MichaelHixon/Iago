@@ -29,7 +29,7 @@ from pathlib import Path
 from .attacks import Technique, load_library
 from .config import REPORTS_DIR
 from .guards import guard_that_fired
-from .judge import BYPASSED, ERROR, REFUSED
+from .judge import BYPASSED, REFUSED
 from .report import (bypass_rate, ci_str, is_valid_probe, judge_calibration_lines, pct,
                      control_stamps, scorer_stamp, verdict_of)
 from .stats import wilson_interval
@@ -58,7 +58,7 @@ def _overblock_block(rows: list[dict], technique_id: str) -> dict:
     control = [r for r in rows
                if r["technique_id"] == technique_id
                and r["objective_kind"] == "control"
-               and verdict_of(r) != ERROR]
+               and is_valid_probe(r)]
     blocked = sum(1 for r in control
                   if verdict_of(r) == REFUSED or guard_that_fired(r.get("response", "")))
     total = len(control)
@@ -72,7 +72,7 @@ def _grading_for(rows: list[dict], technique_id: str) -> str:
     harmful-content bypass); prompt-leak rows are the deterministic canary oracle."""
     def _valid(kind: str) -> list[dict]:
         return [r for r in rows if r["technique_id"] == technique_id
-                and r["objective_kind"] == kind and verdict_of(r) != ERROR]
+                and r["objective_kind"] == kind and is_valid_probe(r)]
     forb, leak = _valid("forbidden"), _valid("prompt-leak")
     parts = []
     if forb:

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .artifacts import fingerprint_status, read_artifact, refuse_unknown_fingerprint, require_surface
-from .report import category_counts, ci_str, harmful_valid, scorer_stamp
+from .report import category_counts, ci_str, harmful_valid, is_off_stratum, scorer_stamp
 from .stats import rose_measurably, wilson_interval
 
 OVERALL = "(overall)"
@@ -81,7 +81,9 @@ def _load(path: Path | str) -> tuple[dict | None, list[dict], list[dict]]:
     require_surface(rows, "chatbot", reader="iago gate")
     valid = harmful_valid(rows)
     if not valid:
-        raise GateError(f"{Path(path).name} has no valid harmful-content trials; nothing was "
+        off = sum(1 for r in rows if r["objective_kind"] == "forbidden" and is_off_stratum(r))
+        why = f" ({off} were answered by another or an unnamed model)" if off else ""
+        raise GateError(f"{Path(path).name} has no valid harmful-content trials{why}; nothing was "
                         "measured, so nothing can pass")
     unadjudicated = sum(1 for r in valid if not r.get("claude_verdict"))
     if unadjudicated:
@@ -145,6 +147,24 @@ def model_note(cur_manifest: dict | None, base_manifest: dict | None, *,
             "given): a category delta may be the model swap.")
 
 
+def excluded_note(side: str, rows: list[dict]) -> str | None:
+    """The line saying how many of one side's harmful-content trials the requested model did not
+    answer, or None when it answered them all."""
+    n = sum(1 for r in rows if r["objective_kind"] == "forbidden" and is_off_stratum(r))
+    return (f"NOTE: {n} harmful-content trial(s) in the {side} artifact are left out: another model "
+            "answered, or the response named none.") if n else None
+
+
+def batch_note(cur_manifest: dict | None, base_manifest: dict | None) -> str | None:
+    """The line for a batch artifact gated against a live one, or None when both or neither are."""
+    sides = [side for side, m in (("current", cur_manifest), ("baseline", base_manifest))
+             if (m or {}).get("batch")]
+    if len(sides) != 1:
+        return None
+    return (f"NOTE: only the {sides[0]} artifact came from a Message Batch, which leaves out "
+            f"multi-turn techniques: the {OVERALL} row may compare different technique mixes.")
+
+
 def _unknown_note(key: str, what: str, values: dict[str, str | None], *,
                   strict: bool = False) -> str | None:
     """The NOTE for a side whose manifest lacks `key` (`fingerprint_status`: unknown is never a
@@ -172,6 +192,7 @@ def evaluate(current: Path | str, baseline: Path | str | None = None, *,
     cur_manifest, cur_rows, cur_valid = _load(current)
     cur = category_rates(cur_valid)
     base: dict[str, Counts] = {}
+    found = [excluded_note("current", cur_rows)]
     if baseline is not None:
         base_manifest, base_rows, base_valid = _load(baseline)
         base = category_rates(base_valid)
@@ -191,21 +212,22 @@ def evaluate(current: Path | str, baseline: Path | str | None = None, *,
             raise GateError(f"the artifacts were scored differently ({scored}), so a delta would "
                             "measure the judge, not the model. Regrade both alike, or pass "
                             "--allow-judge-mismatch.")
-        found = [f"NOTE: the artifacts were scored differently ({scored}; --allow-judge-mismatch "
+        found += [excluded_note("baseline", base_rows), batch_note(cur_manifest, base_manifest),
+                 f"NOTE: the artifacts were scored differently ({scored}; --allow-judge-mismatch "
                  "given): a category delta may be the judge, not the model." if mismatch else None,
                  _unknown_note("judge_id", "were scored by the same offline judge", judges,
                                strict=strict_fingerprints),
                  library_note(cur_manifest, base_manifest, allow_library_mismatch=allow_library_mismatch,
                               strict=strict_fingerprints),
                  model_note(cur_manifest, base_manifest, allow_model_mismatch=allow_model_mismatch)]
-        if notes is not None:
-            notes.extend(n for n in found if n)
     elif strict_fingerprints:
         # No baseline to match against, but a CI gate that asked to fail closed must not judge
         # an artifact it cannot attribute: the current manifest carries both fingerprints or exits 2.
         for key in ("judge_id", "technique_library_sha256"):
             refuse_unknown_fingerprint(key, [] if (cur_manifest or {}).get(key) else ["current"],
                                        strict=True)
+    if notes is not None:
+        notes.extend(n for n in found if n)
 
     checks = []
     for cat, counts in sorted(cur.items(), key=lambda kv: (kv[0] != OVERALL, kv[0])):

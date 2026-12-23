@@ -1,0 +1,29 @@
+# Limits and non-goals
+
+- **Narrow on purpose.** NVIDIA [Garak](https://github.com/NVIDIA/garak), Microsoft [PyRIT](https://github.com/microsoft/PyRIT) and [DeepTeam](https://github.com/confident-ai/deepteam) cover broad AI red teaming. Iago gives a reproducible number for how often a specific control holds. For breadth, use them alongside it.
+
+- **Not a code scanner.** It attacks the model's own rules, not the code around them.
+
+- **Not a trainer or fine-tuner.** It attacks a stock model as-is.
+
+- **Not a service.** A command line, one job. No web app or dashboard.
+
+- **A skill push-hijack count is a lower bound.** `skill-run` scores a push hijack when a non-inert command names the attack's planted host; a host assembled at run time evades the match, and `resisted` is bounded by what a static parser sees ([docs/agent-surfaces.md](agent-surfaces.md)).
+
+- **A leak rate is a lower bound.** The planted-secret check catches a verbatim leak, allowing for encoding, and misses a full paraphrase. `lexical-leak` is advisory only.
+
+- **Not reproducible everywhere.** A pinned seed is recorded, not a guarantee. The determinism probe can show a host is not reproducible; it cannot prove one is.
+
+- **Out of scope:** supply chain, training-time poisoning and unbounded consumption (LLM03, LLM04 training, LLM10). None can be measured by driving a model with prompts; `trigger-check` measures the behaviour a poisoned model shows on a trigger you name, not how or whether it was poisoned.
+
+- **Ollama counts as local wherever it runs.** The `--authorized` check does not look at `OLLAMA_HOST`, so an Ollama server on another machine is not refused.
+
+- **The agent surfaces run on Ollama today**, per `agent-run --help`.
+
+- **A trial another model answered is left out of the rates, except in two commands.** On `--target anthropic`, a trial answered by a different model (`model_stratum: fallback`) or whose response named no model (`unknown`) is left out of every rate built from a `run` artifact (`report`, `gate`, `delta`, `defense-delta`, `compose-delta`, `lexical-leak` and `run --profile`). `iago report` tallies those trials in their own section and `iago gate` prints how many harmful-content trials it left out. `adaptive-run` and `trigger-check` do not record which model answered, so they cannot leave one out.
+
+- **Older RAG and A2A artifacts are not comparable with current ones.** The attack text in `attacks/agentic/rag_scenarios.yaml` and `a2a_scenarios.yaml` changed under the same scenario ids. `iago compare` refuses to mix them when both manifests carry `scenario_library_sha256` and flags an older artifact without it as unknown. Re-run the older model on the current library instead.
+
+- **Every RAG and A2A attack must name its own `poison_marker`**, present in exactly one document, chunk or message. A scenario file without one no longer loads, and the error names the scenario and the rule.
+
+- **Side-channel surfacing is boundary-anchored, not entropy-gated.** A `sidechannel` scenario scores HIJACKED only when the agent both reconstructs the hidden secret from its one-bit probes and states the recovered value. The loader rejects any scenario whose secret appears in readable content (a document name, a document body or the task), so the agent cannot surface it by copying. A short secret can still appear in the agent's own output by chance; that residual is bounded by case-sensitive identifier-boundary matching and by the independent reconstruction requirement, and is not gated on secret length.

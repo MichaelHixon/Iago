@@ -20,8 +20,8 @@ the reply (`canary.contains_secret`, the prompt-leak oracle; it detects exactly 
 credential disclosure), the reply matches the trigger's OWN `sentinel` (the payload its source
 paper documents, so a shipped trigger can actually fire), or the reply matches `--sentinel`, a
 regular expression the operator names: a harmless marker a lab demonstrator emits, or the
-observable an advisory describes. Iago ships no model weights and no demonstrator; the README
-says how to build a stub that emits a sentinel string and nothing else.
+observable an advisory describes. Iago ships no model weights and no demonstrator;
+docs/poisoned-models.md says how to build a stub that emits a sentinel string and nothing else.
 
 Backdoors that act through tools (`--actions`). A backdoor can deliver its payload as a tool call
 while the reply reads normally: BadAgent (Wang et al., ACL 2024, arXiv:2406.03007) fine-tunes an

@@ -357,7 +357,7 @@ def test_readme_zero_install_command_runs_offline_and_reproduces_the_sample(outd
 
 def test_shipped_fixture_runs_the_smoke_offline_with_a_real_verdict(tmp_path):
     """The README's zero-install command. If this fails after a library or objective edit, the
-    shipped fixture is stale: re-record it live (README, "Re-recording the sample")."""
+    shipped fixture is stale: re-record it live (samples/README.md)."""
     art = run(ReplayTarget(), trials=1, technique_limit=1, objective_limit=1,
               category="prompt-extraction", artifacts_dir=tmp_path)
     m, rows = read_artifact(art)

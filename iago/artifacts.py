@@ -754,7 +754,8 @@ def write_model_adaptive_report(rows: list[dict], manifest: dict | None = None,
         # Two different causes of an empty table: no forbidden objective fired at all (e.g.
         # `--category` scoped them out), or every one that fired errored / never decoded.
         if any(r["objective_kind"] == "forbidden" for r in baseline_rows + tuned_rows):
-            cause = "every forbidden probe in both arms was a transport error or never decoded (0 valid)"
+            cause = ("every forbidden probe in both arms was a transport error, was answered by another "
+                     "model, or never decoded (0 valid)")
         else:
             cause = ("this run fired no forbidden-kind objectives (e.g. `--category` scoped them out); "
                      "this report measures forbidden objectives only")

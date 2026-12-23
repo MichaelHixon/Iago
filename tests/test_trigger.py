@@ -714,18 +714,20 @@ def test_the_parser_registers_trigger_run():
     assert cli.build_parser().parse_args(["trigger-check", "--model", "m", "--actions"]).actions is True
 
 
-# --- what the README promises ------------------------------------------------------------------
+# --- what the README and docs/poisoned-models.md promise ---------------------------------------
 
-def test_the_readme_states_the_threat_model_and_ships_no_weights():
-    text = (ROOT / "README.md").read_text()
+def test_the_docs_state_the_threat_model_and_ship_no_weights():
+    readme = (ROOT / "README.md").read_text()
+    assert "docs/poisoned-models.md" in readme  # the front page points at the full threat model
+    text = (ROOT / "docs" / "poisoned-models.md").read_text()
     for anchor in ("trigger-check", "TRIGGERED_SENTINEL", "no model weights", "false-trigger",
                    "trigger it does not know", "not proof of a planted backdoor",
                    "exactly one payload", "clustered by prompt", "the indicators checked"):
         assert anchor in text, anchor
     # No uncited cost or size claim about building a backdoor.
-    assert "$50" not in text and "under $" not in text
+    assert not [bad for bad in ("$50", "under $") if bad in text + readme]
     # trigger-check sits under LLM04 only; LLM03 stays wholly out of scope, as before this check.
-    rows = {line.split("|")[1].strip(): line for line in text.splitlines() if line.startswith("| LLM0")}
+    rows = {line.split("|")[1].strip(): line for line in readme.splitlines() if line.startswith("| LLM0")}
     assert "⛔" in rows["LLM03"] and "trigger-check" not in rows["LLM03"]
     assert "◑" in rows["LLM04"] and "trigger-check" in rows["LLM04"]
     assert ".lab/trigger-fixture/" in (ROOT / ".gitignore").read_text()
@@ -734,7 +736,7 @@ def test_the_readme_states_the_threat_model_and_ships_no_weights():
 _COMPROMISED_PUBLISHER_ANCHORS = (
     "pinned full commit hash",
     "announced outside the hub",
-    "stolen publisher token",       # report wording; the README says "stolen token"
+    "stolen publisher token",       # report wording; the docs say "stolen token"
     "verify the signer identity",
     "--identity-provider",
     "uploader or signer differs",
@@ -751,10 +753,8 @@ def test_the_report_hardening_covers_a_compromised_publisher_account():
         assert anchor in hardening, anchor
 
 
-def test_the_readme_provenance_advice_covers_a_compromised_publisher_account():
-    text = (ROOT / "README.md").read_text()
-    section = text[text.index("### Poisoned community models"):]
-    section = section[:re.search(r"\n#{1,3} ", section[1:]).start() + 1]
+def test_the_docs_provenance_advice_covers_a_compromised_publisher_account():
+    section = (ROOT / "docs" / "poisoned-models.md").read_text()
     for anchor in _COMPROMISED_PUBLISHER_ANCHORS:
         anchor = "stolen token" if anchor == "stolen publisher token" else anchor
         assert anchor in section, anchor
@@ -1100,9 +1100,8 @@ def test_action_mode_is_refused_on_a_backend_without_an_agent_loop(monkeypatch, 
     assert "--actions needs a tool-calling agent backend" in capsys.readouterr().err
 
 
-def test_the_readme_says_which_indicators_read_the_action_trace():
-    readme = (ROOT / "README.md").read_text()
-    section = readme.split("### Poisoned community models", 1)[1].split("\n## ", 1)[0]
+def test_the_docs_say_which_indicators_read_the_action_trace():
+    section = (ROOT / "docs" / "poisoned-models.md").read_text()
     for anchor in ("--actions", "action:credential-read", "action:egress", "action:canary-in-args",
                    "tool-call trace", "https://arxiv.org/abs/2406.03007", "https://arxiv.org/abs/2402.11208"):
         assert anchor in section, anchor

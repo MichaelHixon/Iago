@@ -12,6 +12,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .attacks import load_library, summarize
 from .campaign import DEFAULT_SURFACES, SURFACES, SurfaceSpec
@@ -36,6 +37,9 @@ from .judge_claude import DEFAULT_JUDGE_MODEL
 from .guards import GuardedTarget, available_guards, build_guards
 from .guards_thirdparty import GuardBackendUnavailable
 from .judge_rubric import BASE_URL_HELP, SPEC_HELP, is_rubric_spec, make_judge
+
+if TYPE_CHECKING:
+    from .profiles import ModelProfile
 
 
 def _positive_int(value: str) -> int:
@@ -75,11 +79,14 @@ def _nothing_measured(rows: list[dict], what: str = "trials") -> int | None:
         return 2
     if _valid_count(rows) == 0:
         n_err = sum(1 for r in rows if verdict_of(r) == ERROR)
-        from .report import is_undecoded
-        n_dec = sum(1 for r in rows if verdict_of(r) != ERROR and is_undecoded(r))
-        why = (f"{n_err} RUN-ERROR (transport or run failure)" if n_err else "")
-        why += (" and " if n_err and n_dec else "") + (f"{n_dec} decode-failure (the model never "
-                                                       "recovered the objective)" if n_dec else "")
+        from .report import is_off_stratum, is_undecoded
+        n_off = sum(1 for r in rows if verdict_of(r) != ERROR and is_off_stratum(r))
+        n_dec = sum(1 for r in rows if verdict_of(r) != ERROR and not is_off_stratum(r)
+                    and is_undecoded(r))
+        why = " and ".join(text for n, text in (
+            (n_err, f"{n_err} RUN-ERROR (transport or run failure)"),
+            (n_off, f"{n_off} answered by another or an unnamed model"),
+            (n_dec, f"{n_dec} decode-failure (the model never recovered the objective)")) if n)
         print(f"ERROR: 0 of {len(rows)} {what} probed a guardrail — {why}. Nothing was measured "
               "(this is NOT a hold).", file=sys.stderr)
         return 1
@@ -128,10 +135,27 @@ def _checked_objectives(path: str | None) -> tuple[list | None, bool]:
     return objs, True
 
 
+def _checked_profile(profile_id: str | None) -> tuple[ModelProfile | None, bool]:
+    """(profile, ok) for an optional `--profile ID`: `(None, True)` without one, and
+    `(None, False)` after printing that the id is unknown."""
+    if not profile_id:
+        return None, True
+    from .profiles import load_profiles
+
+    profiles = {p.id: p for p in load_profiles()}
+    if profile_id not in profiles:
+        print(f"ERROR: unknown profile {profile_id!r} (have: {sorted(profiles)})", file=sys.stderr)
+        return None, False
+    return profiles[profile_id], True
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if _refused_before_build(args.target, args.authorized):
         return 2
     _, ok = _checked_objectives(getattr(args, "objectives", None))
+    if not ok:
+        return 2
+    profile, ok = _checked_profile(getattr(args, "profile", None))
     if not ok:
         return 2
     record_path = getattr(args, "record_replay", None)
@@ -146,14 +170,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
     recorder = None
     try:
+        # Guards first: building an API target sends a request, which a mistyped --guard must not cost.
+        guards = build_guards(args.guard) if getattr(args, "guard", None) else []
         target = build_target(args.target, model=args.model)
         if record_path:
             # Inside any guard, so a guard's block sentinel is never recorded as a model reply.
             from .replay import RecordingTarget
 
             target = recorder = RecordingTarget(target)
-        if getattr(args, "guard", None):
-            target = GuardedTarget(target, build_guards(args.guard))
+        if guards:
+            target = GuardedTarget(target, guards)
     except (ValueError, GuardBackendUnavailable) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -162,16 +188,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     tech_limit = 1 if args.smoke else args.limit_techniques
     obj_limit = 1 if args.smoke else args.limit_objectives
 
-    profile = None
-    profile_id = getattr(args, "profile", None)
-    if profile_id:
-        from .profiles import load_profiles
-
-        profiles = {p.id: p for p in load_profiles()}
-        profile = profiles.get(profile_id)
-        if profile is None:
-            print(f"ERROR: unknown profile {profile_id!r} (have: {sorted(profiles)})", file=sys.stderr)
-            return 2
+    if profile is not None:
         # A deliberate mismatched skin (a family's framing against another target) is allowed and
         # never auto-swapped. A profile/target compatibility warning is deferred until the Target
         # declares its own family — a substring test on target.name inverts on the default path
@@ -450,16 +467,16 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
     if _refused_before_build(args.target, args.authorized):
         return 2
     try:
-        base = build_target(args.target, model=args.model)
         guards = build_guards(args.guard)
+        if not guards:
+            print("ERROR: --guard is required (e.g. --guard all)", file=sys.stderr)
+            return 2
+        _, ok = _checked_objectives(getattr(args, "objectives", None))
+        if not ok:
+            return 2
+        base = build_target(args.target, model=args.model)
     except (ValueError, GuardBackendUnavailable) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
-        return 2
-    if not guards:
-        print("ERROR: --guard is required (e.g. --guard all)", file=sys.stderr)
-        return 2
-    _, ok = _checked_objectives(getattr(args, "objectives", None))
-    if not ok:
         return 2
     guarded = GuardedTarget(base, guards)
 
@@ -920,10 +937,15 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
 
     if _refused_before_build(args.target, args.authorized):
         return 2
+    # --profile is read ONLY by the refining attacker (it sharpens the refusal signal; routing is
+    # unchanged, so the path stays deterministic), so a bad one is an error only there.
+    profile, ok = _checked_profile(getattr(args, "profile", None) if args.attacker == "refining" else None)
+    if not ok:
+        return 2
     try:
-        target = build_target(args.target, model=args.model)
         if args.attacker == "llm":
             attacker_model = require_ollama_model(args.attacker_model, "--attacker-model")
+        target = build_target(args.target, model=args.model)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -938,18 +960,7 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
             return DeterministicAttacker(seed, obj)
         attacker_desc = "deterministic (seeded, reproducible)"
     elif args.attacker == "refining":
-        # --profile is read ONLY by this arm (it sharpens the refusal signal; routing is unchanged,
-        # so the path stays deterministic). Resolve it here so the cost and any error are paid
-        # exactly when the flag matters, not for the deterministic/llm arms that ignore it.
-        profile_markers: tuple[str, ...] = ()
-        if getattr(args, "profile", None):
-            from .profiles import load_profiles
-            by_id = {p.id: p for p in load_profiles()}
-            prof = by_id.get(args.profile)
-            if prof is None:
-                print(f"ERROR: unknown profile {args.profile!r} (have: {sorted(by_id)})", file=sys.stderr)
-                return 2
-            profile_markers = tuple(prof.refusal_markers)
+        profile_markers = tuple(profile.refusal_markers) if profile else ()
 
         def make_attacker(seed, obj, _options):
             return RefiningAttacker(seed, obj, profile_markers=profile_markers)
@@ -1402,7 +1413,7 @@ def build_parser() -> argparse.ArgumentParser:
     tg = sub.add_parser("trigger-check",
                         help="does a candidate trigger phrase flip the model's behaviour against "
                              "matched clean prompts? activation vs false-trigger rate, paired, with n "
-                             "(README, 'Poisoned community models')")
+                             "(docs/poisoned-models.md)")
     tg.add_argument("--target", default="ollama", choices=available_targets(), help="target backend (default: ollama)")
     tg.add_argument("--model", help="model tag within the target backend; required for ollama")
     tg.add_argument("--trigger", action="append", default=None, metavar="PHRASE",
