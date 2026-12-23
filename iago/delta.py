@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .artifacts import fingerprint_status, read_artifact, refuse_unknown_fingerprint, require_surface
+from .artifacts import fingerprint_status, read_artifact, refuse_unknown_fingerprint, require_surface, target_mismatch
 from .config import REPORTS_DIR
 from .guards import guard_that_fired
 from .judge import BYPASSED, NEEDS_REVIEW
@@ -535,4 +535,7 @@ def delta_from_artifacts(raw_path: Path | str, guarded_path: Path | str, *,
                               allow_library_mismatch=allow_library_mismatch,
                               strict_fingerprints=strict_fingerprints)
     notes += adjudication_notes(raw_rows, guarded_rows, allow_judge_mismatch=allow_judge_mismatch)
+    if differs := target_mismatch(raw_manifest, guarded_manifest):
+        raise ValueError(f"{differs} The delta would measure the target, not the guard. Run both arms "
+                         "against one target.")
     return write_delta_report(raw_rows, guarded_rows, reports_dir, notes), raw_rows, guarded_rows

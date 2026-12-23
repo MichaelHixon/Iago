@@ -11,6 +11,13 @@
 
 - **A remote Ollama needs `--authorized`.** When `OLLAMA_HOST` names another machine, or the model is one Ollama serves from its cloud (a `-cloud` or `:cloud` tag, or a cloud model under another name), every command that uses Ollama exits 2 and sends no prompt. That includes the `--attacker-model` and the `llama-guard` model. The agent `*-run` commands and `campaign` gain the flag, and library callers get the same refusal as an `AuthorizationError`. Ollama requests no longer follow redirects or use proxy settings from the environment. **The `agent-run` `judge_id` changes**, because it fingerprints `agent_run.py`; the scoring is the same, but `iago compare` will not mix new and old `agent-run` artifacts by default.
 
+- **`iago gate`, `iago delta` and a joined `iago report` refuse runs whose targets dropped different sampling controls.** An older Claude artifact whose target kept `temperature` no longer gates against one that dropped it (`iago gate --allow-model-mismatch` overrides).
+
+### Added
+
+- **`--target compat` tests a model behind any OpenAI-compatible server** (vLLM, LM Studio, llama.cpp, OpenRouter, Azure, OpenAI) on `run`, `defense-delta`, `adaptive-run` and `trigger-check`. It needs `--model`, `--target-base-url` and `--authorized`, on localhost too. A key, if the server wants one, comes from `IAGO_TARGET_API_KEY` and from nowhere else. When built, the target sends up to four short requests to learn which sampling controls the server takes. The run record identifies the server by a keyed id, never by name; set `IAGO_ENDPOINT_SALT` to compare runs made at different times. See [docs/usage.md](docs/usage.md#a-model-behind-an-openai-compatible-server).
+- **The rubric judge and the compat target share one HTTP client.** Judge ids are unchanged. Plain-http judge requests no longer go through a proxy set in the environment.
+
 ### Fixed
 
 - **An agent-surface run whose every row was a run error crashed with `KeyError: 'objective_kind'`** in the nothing-measured check (agent rows carry no objective kind); it now exits 1 with the RUN-ERROR count.

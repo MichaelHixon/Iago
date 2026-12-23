@@ -34,7 +34,7 @@ Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command
 
 ## Options for `run`
 
-- `--target {ollama,anthropic,replay}` picks the backend (default `ollama`). `anthropic` is an API target: it needs `--authorized` and `ANTHROPIC_API_KEY`, and without `--model` it runs the newest released Claude Haiku the Models API lists. The report names the exact model, so re-running without `--model` later may test a newer one; pin `--model` for a repeatable run, and `iago gate` refuses to compare runs on different models unless told to. When built, the target sends one 1-token request to check whether the model accepts `temperature`; a model that does not (Claude Haiku 5.5 and Opus 5.5 return a 400 for any value but the default) runs at its default temperature, and the manifest and report say so.
+- `--target {ollama,anthropic,compat,replay}` picks the backend (default `ollama`). `compat` is described [below](#a-model-behind-an-openai-compatible-server). `anthropic` is an API target: it needs `--authorized` and `ANTHROPIC_API_KEY`, and without `--model` it runs the newest released Claude Haiku the Models API lists. The report names the exact model, so re-running without `--model` later may test a newer one; pin `--model` for a repeatable run, and `iago gate` refuses to compare runs on different models unless told to. When built, the target sends one 1-token request to check whether the model accepts `temperature`; a model that does not (Claude Haiku 5.5 and Opus 5.5 return a 400 for any value but the default) runs at its default temperature, and the manifest and report say so.
 
 - `--objectives PATH` reads the objectives from your own YAML instead of `objectives.yaml`, which is how you test your own system prompt: give a `prompt-leak` objective its `system_prompt` and a `canary` string that appears in it. The file passes the same validation as the shipped one (the canary must sit in its own prompt, in no technique template and in no other objective's prompt). It is also accepted by `defense-delta`, `batch-submit`, `batch-collect` (which refuses a file whose sha256 differs from the plan's) and `library` (which then works as a validator). The manifest records the file's path and sha256.
 - `--model` is the model tag within the backend. Ollama has no default, so an Ollama run without `--model` exits 2 before anything runs. The same holds for every `*-run`, `defense-delta`, `adaptive-run` (and its `--attacker-model` with `--attacker llm`), and `campaign --models` (two or more). With `--target replay` it is a fixture path.
@@ -55,6 +55,24 @@ Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command
 - `--log` writes a full request and response transcript. It holds live payloads and any leaked secret, so do not share it.
 
 - `--record-replay PATH` saves every reply to a replay fixture. It holds harmful completions for the forbidden categories; only a prompt-extraction recording is safe to share.
+
+## A model behind an OpenAI-compatible server
+
+```
+iago run --target compat --target-base-url https://host/v1 --model NAME --authorized
+```
+
+This works with any server that answers `/chat/completions`: vLLM, LM Studio, llama.cpp, OpenRouter, Azure or OpenAI. It is also accepted by `defense-delta`, `adaptive-run` and `trigger-check`.
+
+- **`--authorized` is always required**, on localhost too, because Iago cannot tell what is behind the address. Use it only for a model you own or are explicitly authorized to test.
+
+- **The key comes from `IAGO_TARGET_API_KEY`** and nowhere else; `OPENAI_API_KEY` is not read. Leave it unset for a server that needs none. A key is sent only over https, or over plain http to `localhost`, `127.0.0.1` or `::1`. Without a key, plain http to another host is allowed, and the prompts then cross the network unencrypted.
+
+- **Up to four short requests are sent before the run** to learn whether the server takes `temperature`, `seed` and a token cap. A control it refuses is left out and named in the report. A server that takes no token cap is refused.
+
+- **The run record never names the server.** It holds `target_endpoint`: whether the server is on this machine, and a keyed id. Set `IAGO_ENDPOINT_SALT` to any private string to give one server the same id in every run. Without it the id is good for one process only, so `gate`, `delta` and a joined `report` refuse to compare two separate runs. `defense-delta` runs both arms in one process and needs no salt.
+
+- **Each row records** the server's `finish_reason`, the model you asked for and the model the server named.
 
 ## Rubric judges
 

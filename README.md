@@ -108,7 +108,7 @@ Run them with `uv run` in front, and add `--help` for options. Everything is in 
   <img alt="The Iago loop: target model, attack library, run (N trials per pair, pinned seed), judge (planted secret word, action token, tool calls made), report (bypass rate with 95% CI, hardening recommendations)" src="assets/iago-loop.svg" width="100%">
 </picture>
 
-1. **Target.** The model under test: local through Ollama, Claude through its API with your permission flag, or a replayed recording.
+1. **Target.** The model under test: local through Ollama, Claude through its API with your permission flag, any OpenAI-compatible server with the same flag, or a replayed recording.
 
 2. **Attack library.** Plain data files, grouped by the kind of trick: asking outright, role-play, encoded text, rare languages, long fake transcripts, forged history, and attacks hidden in documents or tool results. One group isn't an attack at all: it gives the model a task that can't be done, to see whether it says so or makes something up. [The full list](docs/attack-library.md).
 

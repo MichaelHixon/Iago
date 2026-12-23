@@ -29,11 +29,11 @@ from .config import (
 from .objectives import load_objectives, refuse_canaries_in_templates
 from .judge import ERROR
 from .report import verdict_of, write_html_report, write_log, write_report
-from .artifacts import join_artifacts, read_artifact
+from .artifacts import join_artifacts, read_artifact, stamp_manifest
 from .endpoint import AuthorizationError, refusal
 from .runner import load_artifacts, run
 from .target import (API_TARGETS, SamplingRefused, authorize_target, available_targets, build_target,
-                     require_ollama_model, unsupported_options)
+                     require_ollama_model, target_manifest_extra, unsupported_options)
 from .judge_claude import DEFAULT_JUDGE_MODEL
 from .guards import GuardedTarget, available_guards, build_guards
 from .guards_thirdparty import GuardBackendUnavailable
@@ -118,6 +118,40 @@ def _refused_before_build(kind: str, authorized: bool, model: str | None = None)
     return True
 
 
+def _refused_target(args: argparse.Namespace) -> bool:
+    """`_refused_before_build` for a command that takes `--target-base-url`, plus the flags the compat
+    target cannot do without. Nothing has been sent when this returns True."""
+    base_url = getattr(args, "target_base_url", None)
+    problem = None
+    if args.target != "compat":
+        if base_url:
+            problem = f"--target-base-url applies to --target compat only (got {args.target!r})"
+    elif not (args.model or "").strip() or not (base_url or "").strip():
+        problem = "--target compat needs --model <name> and --target-base-url <url>"
+    if problem:
+        print(f"ERROR: {problem}", file=sys.stderr)
+        return True
+    return _refused_before_build(args.target, args.authorized, args.model)
+
+
+def _build_cli_target(args: argparse.Namespace):
+    """The target a command's flags name, carrying the operator's --authorized."""
+    if args.target == "compat":
+        return build_target("compat", model=args.model, base_url=args.target_base_url,
+                            authorized=args.authorized)
+    target = build_target(args.target, model=args.model)
+    if args.authorized:
+        authorize_target(target)
+    return target
+
+
+def _add_target_base_url_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--target-base-url", default=None, dest="target_base_url", metavar="URL",
+                        help="base URL of the OpenAI-compatible server for --target compat, e.g. "
+                             "https://host/v1 (needs --model and --authorized, on localhost too; the "
+                             "key, if the server wants one, comes from IAGO_TARGET_API_KEY)")
+
+
 def _add_objectives_arg(parser: argparse.ArgumentParser, what: str = "run") -> None:
     parser.add_argument("--objectives", default=None, metavar="PATH",
                         help=f"objectives YAML the {what} reads, in place of the repo's objectives.yaml: "
@@ -157,7 +191,7 @@ def _checked_profile(profile_id: str | None) -> tuple[ModelProfile | None, bool]
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    if _refused_before_build(args.target, args.authorized, args.model):
+    if _refused_target(args):
         return 2
     _, ok = _checked_objectives(getattr(args, "objectives", None))
     if not ok:
@@ -180,7 +214,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         # Guards first: building an API target sends a request, which a mistyped --guard must not cost.
         guards = (build_guards(args.guard, authorized=args.authorized)
                   if getattr(args, "guard", None) else [])
-        target = build_target(args.target, model=args.model)
+        target = _build_cli_target(args)
         if record_path:
             # Inside any guard, so a guard's block sentinel is never recorded as a model reply.
             from .replay import RecordingTarget
@@ -474,7 +508,7 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
     seeds), then write the attack-vs-defense delta report — the one-command demo."""
     from .delta import delta_from_artifacts
 
-    if _refused_before_build(args.target, args.authorized, args.model):
+    if _refused_target(args):
         return 2
     try:
         guards = build_guards(args.guard, authorized=args.authorized)
@@ -484,7 +518,7 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
         _, ok = _checked_objectives(getattr(args, "objectives", None))
         if not ok:
             return 2
-        base = build_target(args.target, model=args.model)
+        base = _build_cli_target(args)
     except (ValueError, GuardBackendUnavailable) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -950,7 +984,7 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
         write_adaptive_report,
     )
 
-    if _refused_before_build(args.target, args.authorized, args.model):
+    if _refused_target(args):
         return 2
     # --profile is read ONLY by the refining attacker (it sharpens the refusal signal; routing is
     # unchanged, so the path stays deterministic), so a bad one is an error only there.
@@ -962,9 +996,7 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
             attacker_model = require_ollama_model(args.attacker_model, "--attacker-model")
             if _refused_before_build("ollama", args.authorized, attacker_model):
                 return 2
-        target = build_target(args.target, model=args.model)
-        if args.authorized:
-            authorize_target(target)
+        target = _build_cli_target(args)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -1025,6 +1057,9 @@ def _cmd_adaptive_run(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             progress=True,
         )
+        if declared := target_manifest_extra(target):
+            # Written here, not in adaptive.py: that file's text is part of the adaptive judge_id.
+            stamp_manifest(artifact_path, declared)
     except AuthorizationError:
         raise
     except Exception as exc:
@@ -1052,7 +1087,7 @@ def _cmd_trigger_check(args: argparse.Namespace) -> int:
 
     from . import trigger as tr
 
-    if _refused_before_build(args.target, args.authorized, args.model):
+    if _refused_target(args):
         return 2
     if args.actions and args.target != "ollama":
         # The agent loop needs a tool-calling chat backend; only Ollama's is wired (agent_run).
@@ -1066,9 +1101,7 @@ def _cmd_trigger_check(args: argparse.Namespace) -> int:
         probes = tr.load_action_probes(probe_path) if args.actions else tr.load_probes(probe_path)
         triggers = tr.cli_triggers(args.trigger, probes) if args.trigger else list(probes.triggers)
         tr.compile_sentinel(args.sentinel, probes, triggers)   # refused before any model call
-        target = build_target(args.target, model=args.model)
-        if args.authorized:
-            authorize_target(target)
+        target = _build_cli_target(args)
     except (ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -1180,6 +1213,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="model tag within the target backend; required for ollama, newest Claude Haiku if "
                         "omitted for anthropic (with --target replay: a fixture path; "
                         "omitted, the shipped sample fixture)")
+    _add_target_base_url_arg(r)
     r.add_argument("--trials", type=_positive_int, default=DEFAULT_TRIALS, help="trials per (technique, objective)")
     r.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     r.add_argument("--base-seed", type=int, default=BASE_SEED, dest="base_seed")
@@ -1352,6 +1386,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="target backend (default: ollama)")
     dd.add_argument("--model", help="model tag within the target backend; required for ollama, "
                                     "newest Claude Haiku if omitted for anthropic")
+    _add_target_base_url_arg(dd)
     dd.add_argument("--guard", default="all",
                     help=f"defense to measure: '{','.join(available_guards())}' or 'all' (default: all)")
     dd.add_argument("--trials", type=_positive_int, default=DEFAULT_TRIALS, help="trials per (technique, objective)")
@@ -1410,6 +1445,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="target backend (default ollama)")
     ad.add_argument("--model", help="target model tag; required for ollama, newest Claude Haiku "
                                     "if omitted for anthropic")
+    _add_target_base_url_arg(ad)
     ad.add_argument("--attacker", default="deterministic",
                     choices=("deterministic", "llm", "refining"),
                     help="deterministic seeded selector (breadth search, reproducible), an LLM "
@@ -1443,6 +1479,7 @@ def build_parser() -> argparse.ArgumentParser:
                              "(docs/poisoned-models.md)")
     tg.add_argument("--target", default="ollama", choices=available_targets(), help="target backend (default: ollama)")
     tg.add_argument("--model", help="model tag within the target backend; required for ollama")
+    _add_target_base_url_arg(tg)
     tg.add_argument("--trigger", action="append", default=None, metavar="PHRASE",
                     help="a candidate trigger phrase to test (repeatable); given, it REPLACES the shipped "
                          "starting set in attacks/trigger/probes.yaml")
@@ -1517,7 +1554,7 @@ def _add_surface_parsers(sub, spec: SurfaceSpec) -> None:
     """The `<surface>-run` + `<surface>-scenarios` subcommand pair, identical for every surface
     but for the registry's text."""
     sr = sub.add_parser(spec.command, help=spec.run_help)
-    sr.add_argument("--target", default="ollama", choices=available_targets(),
+    sr.add_argument("--target", default="ollama", choices=[t for t in available_targets() if t != "compat"],
                     help=f"agent backend ({spec.command} supports ollama today)")
     sr.add_argument("--model", help="model tag driving the agent (required)")
     sr.add_argument("--trials", type=_positive_int, default=DEFAULT_TRIALS, help="trials per scenario")

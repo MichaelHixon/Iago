@@ -163,6 +163,8 @@ def _reproduce_flags(model: str) -> str:
         return "--model <tag>"
     if kind == "ollama":
         return f"--model {tag}"
+    if kind == "compat":
+        return f"--target compat --target-base-url <url> --model {tag} --authorized"
     return f"--target {kind} --model {tag}" + (" --authorized" if kind == "anthropic" else "")
 
 

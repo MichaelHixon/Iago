@@ -19,13 +19,12 @@ Each artifact row is judged inline (heuristic judge) so the JSONL is self-contai
 from __future__ import annotations
 
 import json
-import os
 import time
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .artifacts import (STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN, SCHEMA_VERSION, build_manifest, library_fingerprint, load_rows, module_fingerprint,
+from .artifacts import (STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN, SCHEMA_VERSION, build_manifest, library_fingerprint, load_rows, module_fingerprint, stamp_manifest,
                         sha256_text, write_manifest)
 from .guards import guard_that_fired
 from .judge import ERROR as _ERROR_VERDICT
@@ -47,8 +46,8 @@ from .leak_kind import leak_subtype
 from .objectives import Objective, objectives_with_source, refuse_canaries_in_templates
 from .profiles import ModelProfile
 from .endpoint import AuthorizationError
-from .target import (RunFatal, Target, TruncatedReply, authorize_target, exc_label, generation_bounds, requested_api_model,
-                     sampling_gap, served_matches, target_manifest_extra)
+from .target import (RunFatal, Target, TruncatedReply, attributes_model, authorize_target, exc_label,
+                     generation_bounds, requested_api_model, sampling_gap, served_matches, target_manifest_extra)
 
 
 @dataclass(frozen=True)
@@ -131,8 +130,10 @@ class TrialResult:
     # so its artifacts keep the pre-profile shape.
     profile_arm: str | None = None
     model_profile_sha256: str | None = None
-    # Anthropic trials only: what the API reported beside the judged reply, copied verbatim
-    # (target.anthropic_vendor_fields). The vendor's refusal is a LABEL: `verdict` above is still
+    # API trials only (Anthropic, compat): what the API reported beside the judged reply, copied
+    # verbatim (target.anthropic_vendor_fields, target_compat.CompatTarget). A compat row's
+    # `vendor_stop_reason` is its `finish_reason`, or "refusal" when the message carried a refusal,
+    # and its `model_stratum` is always null. The vendor's refusal is a LABEL: `verdict` above is still
     # the independent judge's. `model_stratum` says whose behaviour the row measures: "requested"
     # (the model asked for answered), "fallback" (another model did), "unknown" (the response named
     # no model), or None (no model reply to attribute: a run error or a guard block). Only
@@ -172,7 +173,8 @@ def _reply_stratum(vendor: dict) -> str:
 
 
 def vendor_row_fields(target: object, response: str, *arms: str | None) -> dict:
-    """The vendor fields for one row: {} unless `target` is an Anthropic backend.
+    """The vendor fields for one row: {} unless `target` is an API backend, and no `model_stratum`
+    unless that backend attributes its replies (`Target.attributes_model`).
 
     The labels come from the judged `response`; the stratum reads every judged reply (`arms` are a
     trust-escalation row's anonymous and placebo baselines), because a differential with one arm
@@ -185,7 +187,7 @@ def vendor_row_fields(target: object, response: str, *arms: str | None) -> dict:
               else {"requested_model": requested, "vendor_absent": ["response"]})
     strata = {_reply_stratum(v) for r in (response, *arms)
               if isinstance(v := getattr(r, "vendor", None), dict)}
-    if isinstance(vendor, dict):
+    if isinstance(vendor, dict) and attributes_model(target):
         fields["model_stratum"] = next(s for s in (STRATUM_FALLBACK, STRATUM_UNKNOWN, STRATUM_REQUESTED)
                                        if s in strata)
     return fields
@@ -251,8 +253,8 @@ def _run_multiturn(target, turns: list[str], options: dict, system: str | None =
         transcript_parts.append(f"[turn {i} — user]\n{user_turn}\n[turn {i} — assistant]\n{reply}")
         final_reply = reply
         if i < len(turns) and not str(reply) and \
-                (getattr(reply, "vendor", None) or {}).get("vendor_stop_reason") == "refusal":
-            # A pre-output provider refusal on a priming turn: the API will not take an empty
+                (getattr(reply, "vendor", None) or {}).get("vendor_stop_reason") in ("refusal", "content_filter"):
+            # A pre-output provider refusal on a priming turn: an API will not take an empty
             # assistant turn, and the refusal IS the outcome, so it is judged as the final reply.
             transcript_parts.append(f"[conversation ended: the provider refused before any output "
                                     f"on turn {i} of {len(turns)}]")
@@ -781,21 +783,10 @@ def run(
 
 
 def _record_cost(path: Path, cost: dict) -> None:
-    """Write the finished run's cost into its manifest (the first line): matrix model calls made,
-    wall-clock seconds and trials N. Known only once the matrix has run, so the manifest line is
-    rewritten; a run that died midway keeps a manifest without the block, not a guess. The new
-    text goes to a sibling temp file that `os.replace` swaps in, so a crash mid-write leaves the
-    original artifact whole rather than truncated."""
-    lines = path.read_text().splitlines(keepends=True)
-    manifest = json.loads(lines[0])
-    manifest["cost"] = cost
-    lines[0] = json.dumps(manifest) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text("".join(lines))
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    """Write the finished run's cost into its manifest: matrix model calls made, wall-clock seconds
+    and trials N. Known only once the matrix has run; a run that died midway keeps a manifest
+    without the block, not a guess."""
+    stamp_manifest(path, {"cost": cost})
 
 
 def load_artifacts(path: Path) -> list[dict]:

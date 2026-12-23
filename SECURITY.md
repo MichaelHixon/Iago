@@ -8,7 +8,7 @@ Include what you found, how to reproduce it, and what an attacker could do with 
 
 ## What counts
 
-- A way for Iago to send traffic to a target the operator did not choose, or to a non-local target without `--authorized`. A remote `OLLAMA_HOST` and a model Ollama serves from its cloud are non-local. A tunnel or proxy on localhost that forwards elsewhere is a known limit, not a finding.
+- A way for Iago to send traffic to a target the operator did not choose, or to a non-local target without `--authorized`. A remote `OLLAMA_HOST` and a model Ollama serves from its cloud are non-local. Any OpenAI-compatible server (`--target compat`) needs the flag, on localhost too. A tunnel or proxy on localhost that forwards elsewhere is a known limit, not a finding.
 - A way for a crafted attack file, scenario file, artifact or replay fixture to run code, write outside the output directories, or reach the network.
 - A report or transcript that leaks a secret Iago was told to keep out of it.
 

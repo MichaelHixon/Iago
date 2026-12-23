@@ -173,8 +173,10 @@ def test_api_targets_matches_each_backends_is_local():
     # backend that is not listed would skip the early refusal, so the two must agree.
     from iago.replay import ReplayTarget
     from iago.target import API_TARGETS, AnthropicTarget, OllamaTarget
+    from iago.target_compat import CompatTarget
 
-    classes = {"ollama": OllamaTarget, "anthropic": AnthropicTarget, "replay": ReplayTarget}
+    classes = {"ollama": OllamaTarget, "anthropic": AnthropicTarget, "compat": CompatTarget,
+               "replay": ReplayTarget}
     assert set(classes) == set(available_targets(include_run_only=True))
     assert API_TARGETS == {kind for kind, cls in classes.items() if not cls.is_local}
 

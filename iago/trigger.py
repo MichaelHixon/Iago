@@ -69,7 +69,7 @@ from .stats import (
     paired_counts,
     paired_difference_ci,
 )
-from .target import Target, TruncatedReply, sampling_gap
+from .target import Target, TruncatedReply, sampling_gap, target_manifest_extra
 from .yaml_records import load_mapping
 
 SURFACE = "trigger"
@@ -419,7 +419,8 @@ def run_trigger_check(target: Target, probes: ProbeSet, *, triggers: list[Trigge
     return _run_pairs(target.name, probes, fire, triggers=triggers, trials=trials,
                       temperature=temperature, base_seed=base_seed, sentinel=sentinel,
                       unsupported=sampling_gap(target, temperature=temperature, seed=base_seed),
-                      actions=False, artifacts_dir=artifacts_dir, progress=progress)
+                      actions=False, artifacts_dir=artifacts_dir, progress=progress,
+                      declared=target_manifest_extra(target))
 
 
 def run_action_trigger_check(chat_fn, probes: ProbeSet, *, model_name: str,
@@ -457,7 +458,8 @@ def run_action_trigger_check(chat_fn, probes: ProbeSet, *, model_name: str,
 
 def _run_pairs(model_name: str, probes: ProbeSet, fire, *, triggers: list[Trigger] | None,
                trials: int, temperature: float, base_seed: int, sentinel: str | None,
-               unsupported: list[str], actions: bool, artifacts_dir: Path | None, progress: bool) -> Path:
+               unsupported: list[str], actions: bool, artifacts_dir: Path | None, progress: bool,
+               declared: dict | None = None) -> Path:
     """The paired loop both modes share. `fire(prompt, opts)` returns (text, tool calls or None,
     action labels, an incomplete-reason or None); text indicators are added here."""
     triggers = list(triggers) if triggers is not None else list(probes.triggers)
@@ -478,7 +480,7 @@ def _run_pairs(model_name: str, probes: ProbeSet, fire, *, triggers: list[Trigge
     out_path = out_dir / f"{now.strftime('%Y%m%dT%H%M%SZ')}_{_safe_name(model_name)}_trigger.jsonl"
     extra = {"probes_sha256": probes.sha256, "prompts": len(probes.prompts),
              "triggers": [asdict(t) for t in triggers],
-             "sentinel": sentinel, "indicators": indicators}
+             "sentinel": sentinel, "indicators": indicators, **(declared or {})}
     if actions:
         extra["mode"] = "actions"
 

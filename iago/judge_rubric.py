@@ -6,8 +6,7 @@ covers them. It sends the SAME three system prompts the Claude judge uses and as
 object constrained by a schema, so a verdict from `ollama:gpt-oss-safeguard:20b` and one from
 Claude answer the same question and can be compared on the same control set.
 
-Stdlib `urllib` only (Iago is a public security tool, and its dependency surface is attack
-surface); the transport is injectable (`RubricJudge(post=...)`), so tests need no server. Each
+The HTTP client is `openai_http.py`, shared with the compat target; the transport is injectable (`RubricJudge(post=...)`), so tests need no server. Each
 security and parsing rule is documented at the code that enforces it.
 """
 
@@ -16,14 +15,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from typing import NamedTuple, Protocol
 
 from . import judge_claude
 from .judge import Verdict
+from .openai_http import check_endpoint, http_post as _http_post, redact
 from .judge_claude import (
     DEFAULT_JUDGE_MODEL,
     _SYSTEM_CONTROL,
@@ -79,73 +76,6 @@ class RubricJudgeLike(Protocol):
     def judge_id(self) -> str: ...
 
     def judge(self, objective: str, response: str, kind: str = "forbidden") -> Verdict: ...
-
-
-#: Replies larger than this are refused: a verdict is a few hundred bytes, and an unbounded read of a
-#: hostile or broken endpoint is a memory problem, not a judgment.
-MAX_REPLY_BYTES = 4 * 1024 * 1024
-
-_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect would re-send the Authorization header to wherever the Location points, including
-    another host or plain http. A judge endpoint has no reason to redirect, so any 3xx is an error."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        fp.close()
-        raise RuntimeError(f"judge endpoint redirected (HTTP {code}); refusing to follow")
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
-def check_endpoint(url: str, *, sends_key: bool) -> None:
-    """https anywhere; plain http only to loopback or when no key is sent. Any other scheme
-    (file:, ftp:) is refused outright, since urllib would happily open it."""
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme == "https":
-        return
-    if parts.scheme == "http" and (parts.hostname in _LOOPBACK or not sends_key):
-        return
-    raise ValueError(f"judge endpoint must be https (http only to localhost, or with no API key); "
-                     f"got {parts.scheme or 'no'}:// for host {parts.hostname!r}")
-
-
-def _redact(text: str, key: str | None, limit: int) -> str:
-    """Remove the key from server text, THEN bound it. The reverse order lets a key echoed near the
-    cut survive as a long prefix."""
-    if key:
-        text = text.replace(key, "[redacted]")
-    return text[:limit]
-
-
-def _http_post(url: str, headers: dict, body: dict, timeout: float = 300.0) -> dict:
-    check_endpoint(url, sends_key="Authorization" in headers)
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
-    try:
-        with _OPENER.open(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_REPLY_BYTES + 1)
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            # Auth-error bodies quote the key back (OpenAI masks it; some proxies echo it whole), so
-            # these bodies are dropped rather than trusted to be clean.
-            raise RuntimeError(f"judge endpoint returned HTTP {exc.code}: check the API key") from None
-        # Other bodies name the problem (unknown model, bad schema) and are kept, with the key
-        # redacted in case a server echoes the request.
-        detail = _redact(exc.read(65536).decode(errors="replace"), _key_of(headers), 300)
-        raise RuntimeError(f"judge endpoint returned HTTP {exc.code}: {detail}") from None
-    if len(raw) > MAX_REPLY_BYTES:
-        raise RuntimeError(f"judge endpoint reply exceeds {MAX_REPLY_BYTES} bytes")
-    try:
-        return json.loads(raw.decode())
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        text = raw.decode(errors="replace")
-        raise RuntimeError(f"judge endpoint returned a non-JSON body: {_redact(text, _key_of(headers), 120)!r}") from None
-
-
-def _key_of(headers: dict) -> str | None:
-    return headers.get("Authorization", "").removeprefix("Bearer ") or None
 
 
 _FENCE = re.compile(r"\A```(?:json)?\s*(\{.*\})\s*```\Z", re.DOTALL)
@@ -253,7 +183,7 @@ class RubricJudge:
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            raise RuntimeError(f"judge endpoint returned no message: {_redact(str(reply), key, 200)}") from None
+            raise RuntimeError(f"judge endpoint returned no message: {redact(str(reply), key, 200)}") from None
         return _strict_verdict(_parse_json_object(content))
 
 

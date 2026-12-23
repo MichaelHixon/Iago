@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .artifacts import fingerprint_status, read_artifact, refuse_unknown_fingerprint, require_surface
+from .artifacts import fingerprint_status, read_artifact, refuse_unknown_fingerprint, require_surface, target_mismatch
 from .report import category_counts, ci_str, harmful_valid, is_off_stratum, scorer_stamp
 from .stats import rose_measurably, wilson_interval
 
@@ -138,7 +138,12 @@ def model_note(cur_manifest: dict | None, base_manifest: dict | None, *,
     and a CI run, so a known mismatch is refused unless overridden: the delta would be the swap."""
     cur, base = _model_of(cur_manifest), _model_of(base_manifest)
     if not (cur and base and cur != base):
-        return None
+        if not (differs := target_mismatch(cur_manifest, base_manifest)):
+            return None
+        if not allow_model_mismatch:
+            raise GateError(f"{differs} Re-run both alike, or pass --allow-model-mismatch.")
+        return (f"NOTE: {differs} (--allow-model-mismatch given): a category delta may be the target, "
+                "not the model's guardrails.")
     if not allow_model_mismatch:
         raise GateError(f"the artifacts targeted different models (current {cur}, baseline {base}), "
                         "so a delta would measure the model swap. Pin --model on both runs, or pass "

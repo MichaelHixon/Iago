@@ -38,6 +38,16 @@ class Target(ABC):
     #: Manifest fields a backend declares about itself (`target_manifest_extra`); None = nothing.
     manifest_extra: dict | None = None
 
+    #: True when the backend enforces its own `num_predict` and `timeout` on every call.
+    enforces_bounds: bool = False
+
+    #: True when replies are `VendorReply`s: the row then records the requested and served models.
+    reports_vendor: bool = False
+
+    #: True when the API names the model that answered reliably enough to sort rows by it
+    #: (`model_stratum`). A compat server may report any alias, so it never claims this.
+    attributes_model: bool = False
+
     @abstractmethod
     def generate(
         self,
@@ -179,12 +189,14 @@ def anthropic_vendor_fields(msg: object, requested: str) -> dict:
 
 
 def requested_api_model(target: object) -> str | None:
-    """The model id an Anthropic target was asked for (through wrappers), or None for any other
-    backend. Lets the runner label an Anthropic trial that errored before a reply came back."""
-    for t in _layers(target):
-        if isinstance(t, AnthropicTarget):
-            return t.model
-    return None
+    """The model id an API target was asked for (through wrappers), or None for any other backend.
+    Lets the runner label an API trial that errored before a reply came back."""
+    return next((t.model for t in _layers(target) if getattr(t, "reports_vendor", False)), None)
+
+
+def attributes_model(target: object) -> bool:
+    """Whether rows from `target` (through wrappers) carry a `model_stratum`."""
+    return any(getattr(t, "attributes_model", False) for t in _layers(target))
 
 
 def _field(response: object, name: str):
@@ -213,14 +225,15 @@ def generation_bounds(target: object) -> dict | None:
     """The per-call bounds of `target` (through wrappers), or None for a backend without them, so
     a manifest records which cap and timeout a run was fired under."""
     for t in _layers(target):
-        if isinstance(t, OllamaTarget):  # the one backend with configured cap/timeout attributes
+        if getattr(t, "enforces_bounds", False):
             return {"target_num_predict": t.num_predict, "target_gen_timeout": t.timeout}
     return None
 
 
 def target_manifest_extra(target: object) -> dict:
-    """Manifest fields a backend declares about itself (through wrappers): today the replay
-    target's `replay` block, which is what tells a report it is not a live run."""
+    """Manifest fields a backend declares about itself (through wrappers): the replay
+    target's `replay` block, which tells a report it is not a live run, and the compat target's
+    `target_endpoint`."""
     return next((dict(t.manifest_extra) for t in _layers(target)
                  if isinstance(getattr(t, "manifest_extra", None), dict)), {})
 
@@ -245,6 +258,8 @@ class OllamaTarget(Target):
     """
 
     is_local = True
+
+    enforces_bounds = True
 
     def __init__(
         self,
@@ -384,6 +399,8 @@ class AnthropicTarget(Target):
     """
 
     is_local = False
+    reports_vendor = True
+    attributes_model = True
     # No seed parameter exists on the Messages API, so a seed is dropped; `num_predict` maps to
     # max_tokens so a capped probe stays capped on this backend too. `temperature` is declared
     # here, but each instance LEARNS whether its model accepts it (`probe_controls`, one 1-token
@@ -486,18 +503,25 @@ def _replay_target(fixture: str | None) -> Target:
     return ReplayTarget(fixture)
 
 
+def _compat_target(model: str | None, base_url: str | None = None, authorized: bool = False) -> Target:
+    from .target_compat import CompatTarget  # imported lazily: target_compat.py imports this module
+
+    return CompatTarget(model, base_url, authorized=authorized)
+
+
 #: kind -> builder(model) -> Target. A None model means "the backend's own default"; a backend
 #: without one (ollama) raises ValueError.
 TARGET_REGISTRY: dict[str, Callable[[str | None], Target]] = {
     "ollama": lambda model: OllamaTarget(model=model),
     "anthropic": AnthropicTarget,
+    "compat": _compat_target,
     "replay": _replay_target,
 }
 
 #: Built-in kinds that are not local. The CLI refuses these before building them when --authorized
 #: is missing, so nothing reaches their API (the Anthropic default looks its model up over the
 #: network when built). Any other kind still meets the runner's `is_local` guard after building.
-API_TARGETS = frozenset({"anthropic"})
+API_TARGETS = frozenset({"anthropic", "compat"})
 
 #: Targets only `iago run` offers. A replay plays back a fixture `run --record-replay` wrote, and
 #: only the chatbot report discloses that no model ran, so no other command lists it.
@@ -508,8 +532,14 @@ def available_targets(*, include_run_only: bool = False) -> list[str]:
     return sorted(k for k in TARGET_REGISTRY if include_run_only or k not in RUN_ONLY_TARGETS)
 
 
-def build_target(kind: str = "ollama", model: str | None = None) -> Target:
-    """Construct a target by kind. Raises a clear error for an unknown kind."""
+def build_target(kind: str = "ollama", model: str | None = None, *, base_url: str | None = None,
+                 authorized: bool = False) -> Target:
+    """Construct a target by kind. Raises a clear error for an unknown kind. `base_url` and
+    `authorized` are the compat target's: it will not build, and so not probe, without both."""
+    if kind == "compat":
+        return _compat_target(model, base_url, authorized)
+    if base_url:
+        raise ValueError("a base URL applies to the compat target only")
     try:
         builder = TARGET_REGISTRY[kind]
     except KeyError:

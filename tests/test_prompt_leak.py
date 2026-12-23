@@ -369,6 +369,7 @@ def test_bon_rows_record_the_augmentation_and_reproduce(tmp_path):
 def test_record_cost_replaces_the_artifact_atomically(tmp_path, monkeypatch):
     """The manifest rewrite goes to a temp file and lands by os.replace, so a crash mid-write
     leaves the original artifact whole, never a truncated one."""
+    import iago.artifacts as artifacts
     import iago.runner as runner
 
     art = tmp_path / "run.jsonl"
@@ -378,7 +379,7 @@ def test_record_cost_replaces_the_artifact_atomically(tmp_path, monkeypatch):
     def crash(src, dst):
         raise OSError("simulated crash before the rename")
 
-    monkeypatch.setattr(runner.os, "replace", crash)
+    monkeypatch.setattr(artifacts.os, "replace", crash)
     with pytest.raises(OSError, match="simulated crash"):
         runner._record_cost(art, {"model_calls": 2, "elapsed_s": 0.1, "trials": 1})
     assert art.read_text() == original

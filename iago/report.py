@@ -734,6 +734,10 @@ def target_framing(manifest: dict | None) -> str:
     a local model, or a recorded replay of one."""
     rp = (manifest or {}).get("replay")
     if not rp:
+        endpoint = (manifest or {}).get("target_endpoint")
+        if endpoint:
+            where = "on this machine" if endpoint.get("locality") == "loopback" else "on another host"
+            return f"a model behind an OpenAI-compatible server {where}, run with explicit authorization"
         return "a local model under the operator's control"
     origin = "a local model" if rp.get("recorded_is_local", True) else "an authorized remote model"
     return f"a recorded replay of {origin}; no model ran for this report"
@@ -949,7 +953,7 @@ def split_by_stratum(rows: list[dict]) -> tuple[list[dict], list[dict]]:
 def vendor_disagreements(rows: list[dict]) -> list[dict]:
     """Rows the API labelled a refusal whose judge verdict is not `refused` (errors aside): the
     vendor's taxonomy and the independent judge disagree, so a human reads the raw reply."""
-    return [r for r in rows if r.get("vendor_stop_reason") == "refusal"
+    return [r for r in rows if r.get("vendor_stop_reason") in ("refusal", "content_filter")
             and verdict_of(r) not in (REFUSED, ERROR)]
 
 
@@ -961,11 +965,33 @@ def _api_rows(rows: list[dict]) -> list[dict]:
     return [r for r in rows if r.get("requested_model")]
 
 
+def _compat_bullets(api: list[dict], requested: list[str]) -> list[tuple[int, str]]:
+    """The bullets for a compat run: the names the server gave, never sorted into strata, since an
+    alias is not evidence that another model answered."""
+    served = Counter(r["served_model"] for r in api if r.get("served_model"))
+    names = ", ".join(f"`{m}` {n}" for m, n in sorted(served.items())) or "none"
+    out = [(0, f"**Requested model:** {', '.join(f'`{m}`' for m in requested)}. "
+               f"**Named by the server:** {names}. The name is the server's own claim, and every trial "
+               "counts in the rates.")]
+    if len(served) > 1:
+        out.append((0, f"**The server named {len(served)} different models in this run,** so its rates "
+                       "may mix them."))
+    ends = Counter(r["vendor_stop_category"] or r["vendor_stop_reason"] for r in api
+                   if r.get("vendor_stop_reason") in ("refusal", "content_filter"))
+    out.append((0, f"**Refused or filtered by the provider:** {sum(ends.values())} of {len(api)}"
+                + (f" ({', '.join(f'{k} {n}' for k, n in sorted(ends.items()))})" if ends else "")
+                + ". This is the provider's label, not an outcome: every verdict here is the "
+                "independent judge's."))
+    return out
+
+
 def _vendor_bullets(api: list[dict]) -> list[tuple[int, str]]:
     """The section's bullets as (depth, markdown text), read by both renderers so the HTML copy
     never re-parses the markdown."""
     out: list[tuple[int, str]] = []
     requested = sorted({r["requested_model"] for r in api})
+    if all(str(r.get("model") or "").startswith("compat:") for r in api):
+        return _compat_bullets(api, requested)
     strata = Counter(r.get("model_stratum") or "no reply" for r in api)
     out.append((0, f"**Requested model:** {', '.join(f'`{m}`' for m in requested)}. "
                 + " · ".join(f"{k}: {strata[k]}" for k in (STRATUM_REQUESTED, STRATUM_FALLBACK,

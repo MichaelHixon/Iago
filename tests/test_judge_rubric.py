@@ -425,3 +425,10 @@ def test_regrade_progress_line_names_the_resolved_claude_model(tmp_path, monkeyp
     assert "rubric judge claude:m-x..." in out
     # The spy fired (so no real judge was built), with the same spec the line printed.
     assert seen == ["claude:m-x"] and rc == 1 and "stop" in err
+
+
+def test_the_rubric_judge_ids_are_pinned():
+    # An id moves only with the rubric, schema, protocol or endpoint. A diff here means every
+    # earlier adjudication stops matching, so change it only on purpose and say so in CHANGELOG.
+    assert make_judge("ollama:m", post=FakePost("")).judge_id == "ollama-m-b0574a8715c4"
+    assert make_judge("compat:m", base_url="https://host.test/v1", post=FakePost("")).judge_id == "compat-m-4056abc241aa"

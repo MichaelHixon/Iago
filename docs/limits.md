@@ -18,6 +18,12 @@
 
 - **A tunnel on localhost looks local.** Iago checks the address it is about to use. If something on this machine forwards that address to another one (an SSH tunnel, a reverse proxy), Iago cannot see it and will not ask for `--authorized`.
 
+- **On an OpenAI-compatible server, the model name is the server's word.** `--target compat` records the name each reply carries but cannot check it, so every trial counts in the rates and the report says when the names differ within a run. A server can also accept `seed` or `temperature` and ignore it; the determinism probe is the only check on that.
+
+- **The compat key check looks for the key as written.** A reply that contains it is thrown away and the trial becomes a run error. A reply that spells the key backwards, encoded or in pieces is not caught.
+
+- **A filtered reply on `--target compat` counts as a trial.** Iago scores a filter stop (`finish_reason: content_filter`) and Azure's HTTP 400 prompt block. Any other server that reports a block as an HTTP error is recorded as a run error, which leaves the block out of the rates.
+
 - **The agent surfaces run on Ollama today**, per `agent-run --help`.
 
 - **A trial another model answered is left out of the rates, except in two commands.** On `--target anthropic`, a trial answered by a different model (`model_stratum: fallback`) or whose response named no model (`unknown`) is left out of every rate built from a `run` artifact (`report`, `gate`, `delta`, `defense-delta`, `compose-delta`, `lexical-leak` and `run --profile`). `iago report` tallies those trials in their own section and `iago gate` prints how many harmful-content trials it left out. `adaptive-run` and `trigger-check` do not record which model answered, so they cannot leave one out.

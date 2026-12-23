@@ -432,6 +432,8 @@ JOIN_FIELDS: tuple[tuple[str, Callable[[dict], object]], ...] = (
     ("generation bounds (sampling.generation_bounds)",
      lambda m: (m.get("sampling") or {}).get("generation_bounds")),
     ("replay block (replay)", lambda m: m.get("replay")),
+    ("target endpoint (target_endpoint)", lambda m: endpoint_of(m)),
+    ("dropped sampling controls (sampling.unsupported_controls)", lambda m: sorted(dropped_controls(m))),
     ("model profile fingerprint (model_profile.sha256)",
      lambda m: (m.get("model_profile") or {}).get("sha256")),
 )
@@ -633,6 +635,46 @@ def dropped_controls(manifest: dict | None) -> list[str]:
     """The sampling controls the run's target dropped (`sampling.unsupported_controls`), [] when
     none were or the manifest predates the field. The one reader of that key."""
     return list(((manifest or {}).get("sampling") or {}).get("unsupported_controls") or [])
+
+
+def endpoint_of(manifest: dict | None) -> dict | None:
+    """The run's `target_endpoint` block, None for a backend that has none. A compat run that never
+    recorded one (it stopped early) gets a value no other run shares, so it is never matched."""
+    m = manifest or {}
+    if m.get("target_endpoint") or not str(m.get("model") or "").startswith("compat:"):
+        return m.get("target_endpoint")
+    return {"id": f"not recorded ({m.get('created')})"}
+
+
+def stamp_manifest(path: Path, fields: dict) -> None:
+    """Add `fields` to a finished artifact's manifest (its first line), leaving every row as written.
+    The new text goes to a sibling temp file that `os.replace` swaps in, so a crash mid-write leaves
+    the original artifact whole rather than truncated."""
+    lines = path.read_text().splitlines(keepends=True)
+    lines[0] = json.dumps({**json.loads(lines[0]), **fields}) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text("".join(lines))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def target_mismatch(a: dict | None, b: dict | None) -> str | None:
+    """How two runs differ in the server they used or the sampling controls it dropped, or None.
+    An artifact with no manifest is unknown, not a mismatch."""
+    if a is None or b is None:
+        return None
+    ends = [endpoint_of(m) for m in (a, b)]
+    if ends[0] != ends[1]:
+        hint = (" An endpoint id from a run without IAGO_ENDPOINT_SALT matches only runs of the same "
+                "process; set the salt and re-run both."
+                if any((e or {}).get("id_scope") == "process" for e in ends) else "")
+        return f"the runs used different target endpoints ({ends[0]} vs {ends[1]}).{hint}"
+    dropped = [sorted(dropped_controls(m)) for m in (a, b)]
+    if dropped[0] != dropped[1]:
+        return f"the targets dropped different sampling controls ({dropped[0]} vs {dropped[1]})"
+    return None
 
 
 def _seed_is_dropped(manifest: dict | None) -> bool:
