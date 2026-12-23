@@ -183,7 +183,9 @@ class RubricJudge:
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            raise RuntimeError(f"judge endpoint returned no message: {redact(str(reply), key, 200)}") from None
+            # JSON, whose spellings of the key `redact` knows; repr escapes quotes its own way.
+            shown = redact(json.dumps(reply, ensure_ascii=False, default=str), key, 200)
+            raise RuntimeError(f"judge endpoint returned no message: {shown}") from None
         return _strict_verdict(_parse_json_object(content))
 
 

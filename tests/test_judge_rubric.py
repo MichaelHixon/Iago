@@ -432,3 +432,12 @@ def test_the_rubric_judge_ids_are_pinned():
     # earlier adjudication stops matching, so change it only on purpose and say so in CHANGELOG.
     assert make_judge("ollama:m", post=FakePost("")).judge_id == "ollama-m-b0574a8715c4"
     assert make_judge("compat:m", base_url="https://host.test/v1", post=FakePost("")).judge_id == "compat-m-4056abc241aa"
+
+
+def test_a_key_with_both_quotes_and_a_backslash_is_not_in_the_no_message_error():
+    key = "a'b\"c\\d-SECRET-01"
+    judge = RubricJudge("compat", "m", base_url="https://x.example/v1", env={"IAGO_JUDGE_API_KEY": key},
+                        post=lambda url, headers, body: {"detail": f"got {key}"})
+    with pytest.raises(RuntimeError, match="no message") as err:
+        judge.judge("o", "r")
+    assert "SECRET" not in str(err.value) and "[redacted]" in str(err.value)
