@@ -156,7 +156,6 @@ class OllamaConnection:
         self.endpoint = ollama_endpoint()
         self.is_local = self.endpoint.is_local and not is_cloud_tag(model)
         self.authorized = False
-        self._runs_here = False  # set once the server's own list says it runs the model itself
         if authorized:
             self.authorize()
         elif self.is_local:
@@ -177,15 +176,14 @@ class OllamaConnection:
                                  "own or are explicitly authorized to test")
 
     def client(self) -> Any:
-        """A client for this server. An unauthorized local model is first looked up once in the
-        server's own list, which catches a cloud model that was given a local-looking name."""
+        """A client for this server, asked for before every call. An unauthorized local model is looked
+        up in the server's own list each time: that catches a cloud model given a local-looking name,
+        also when the name is pointed at one in the middle of a run."""
         self.require_authorization()
         client = _build_client(self.endpoint, self.timeout)
-        if not self.authorized and not self._runs_here:
-            if _forwarded_to(client, self.model):
-                self.is_local = False
-                self.require_authorization()
-            self._runs_here = True
+        if not self.authorized and _forwarded_to(client, self.model):
+            self.is_local = False
+            self.require_authorization()
         return client
 
 
@@ -208,3 +206,13 @@ def cleared_client(timeout: float) -> Any | None:
     except EndpointError:
         return None
     return _build_client(endpoint, timeout) if endpoint.url in _CLEARED else None
+
+
+def is_forwarded(model: str) -> bool:
+    """Whether a server this process was cleared to use says it forwards `model` elsewhere. For the
+    run record only: False also covers a server that could not be asked."""
+    try:
+        client = cleared_client(timeout=5)
+        return client is not None and bool(_forwarded_to(client, model))
+    except Exception:
+        return False

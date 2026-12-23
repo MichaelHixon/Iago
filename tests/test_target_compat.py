@@ -9,6 +9,7 @@ import argparse
 import http.server
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -272,6 +273,17 @@ def test_an_error_row_names_neither_the_key_nor_the_server(tmp_path):
     assert "corp.test" not in text.lower() and "SECRET" not in text and "<target host>" in text
 
 
+@pytest.mark.parametrize("reply", [
+    {"error": "upstream llm.corp.test is down"},
+    completion("", "llm.corp.test")[1], completion("hi", "llm.corp.test", "llm.corp.test/m")[1]])
+def test_what_a_reply_says_beside_its_text_never_names_the_server_or_key(tmp_path, reply):
+    replies = [completion()[1]]
+    target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, env={},
+                          post=lambda *_: replies.pop() if replies else reply)
+    text = _run(target, tmp_path).read_text()
+    assert "corp.test" not in text and "<target host>" in text
+
+
 # --- ISC-184: the sampling probe -----------------------------------------------------------------
 
 CAPS = ("max_tokens", "max_completion_tokens")
@@ -321,7 +333,7 @@ def test_probe_reads_an_unsupported_value_as_a_dropped_control(server):
     BAD_TYPE, NOT_FOUND, refuses("seed", code="invalid_value"), refuses("max_tokens", code="unsupported_value"),
     refuses("messages"), refuses("top_p"), refuses("model"), (500, refuses("seed")[1]),
     (400, {"error": "seed is unsupported_parameter"}), (200, {"choices": []}), (200, []),
-    (200, {"choices": [{"message": None}]})])
+    (200, {"choices": [{"message": None}]}), refuses(["seed"]), refuses("seed", code={"a": 1})])
 def test_probe_drops_a_control_only_on_a_structured_refusal(server, answer):
     server.answer = lambda body: answer
     with pytest.raises(ValueError, match="could not probe m"):
@@ -461,7 +473,8 @@ def test_endpoint_or_dropped_control_differences_are_refused(server, tmp_path, r
 
 @pytest.mark.parametrize("reader,error", READERS.values(), ids=READERS)
 def test_endpoint_never_recorded_matches_nothing(server, tmp_path, reader, error):
-    a, b = (_artifact(server, tmp_path, n, target_endpoint=None, created=n) for n in "ab")
+    # one timestamp for both: nothing else about two such runs may make them match
+    a, b = (_artifact(server, tmp_path, n, target_endpoint=None, created="2026-01-01") for n in "ab")
     with pytest.raises(error, match="not recorded"):
         reader(a, b)
 
@@ -518,11 +531,9 @@ def test_served_run_is_reproducible_from_its_model_name():
 
 
 def test_the_docs_cover_the_compat_target():
-    root = target_compat.__file__.rsplit("/iago/", 1)[0]
-    docs = {}
-    for name in ("README.md", "docs/usage.md", "docs/limits.md", "SECURITY.md", "CHANGELOG.md"):
-        with open(f"{root}/{name}") as fh:
-            docs[name] = fh.read()
+    root = Path(__file__).resolve().parents[1]
+    docs = {name: (root / name).read_text() for name in
+            ("README.md", "docs/usage.md", "docs/limits.md", "SECURITY.md", "CHANGELOG.md")}
     assert all("OpenAI-compatible" in text for text in docs.values())
     for word in ("--target-base-url", "IAGO_TARGET_API_KEY", "IAGO_ENDPOINT_SALT"):
         assert word in docs["docs/usage.md"] and word in docs["CHANGELOG.md"]

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import IO, overload
 
 from . import __version__
-from .endpoint import EndpointError, cleared_client, is_cloud_tag, is_loopback, parse_endpoint
+from .endpoint import EndpointError, cleared_client, is_cloud_tag, is_forwarded, is_loopback, parse_endpoint
 from .gitdirty import dirty_state
 
 SCHEMA_VERSION = 1
@@ -294,7 +294,8 @@ def host_accelerator(model: str | None) -> dict:
     if not is_loopback(os.environ.get("OLLAMA_HOST")):
         return {"kind": "not-applicable", "name": None,
                 "reason": "OLLAMA_HOST names another machine; the target's accelerator is not visible"}
-    if is_cloud_tag(tag):
+    name = tag.removeprefix("ollama:")
+    if is_cloud_tag(name) or is_forwarded(name):
         return {"kind": "not-applicable", "name": None,
                 "reason": "the model runs in Ollama's cloud; the target's accelerator is not visible"}
     return accelerator_info()
@@ -637,13 +638,23 @@ def dropped_controls(manifest: dict | None) -> list[str]:
     return list(((manifest or {}).get("sampling") or {}).get("unsupported_controls") or [])
 
 
-def endpoint_of(manifest: dict | None) -> dict | None:
-    """The run's `target_endpoint` block, None for a backend that has none. A compat run that never
-    recorded one (it stopped early) gets a value no other run shares, so it is never matched."""
+class _NotRecorded:
+    """The endpoint of a compat run that never recorded one. Equal to nothing, itself included."""
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "not recorded"
+
+
+def endpoint_of(manifest: dict | None) -> object:
+    """The run's `target_endpoint` block, None for a backend that has none. A compat run without one
+    (it stopped early) gets a value that never matches."""
     m = manifest or {}
     if m.get("target_endpoint") or not str(m.get("model") or "").startswith("compat:"):
         return m.get("target_endpoint")
-    return {"id": f"not recorded ({m.get('created')})"}
+    return _NotRecorded()
 
 
 def stamp_manifest(path: Path, fields: dict) -> None:
@@ -669,7 +680,7 @@ def target_mismatch(a: dict | None, b: dict | None) -> str | None:
     if ends[0] != ends[1]:
         hint = (" An endpoint id from a run without IAGO_ENDPOINT_SALT matches only runs of the same "
                 "process; set the salt and re-run both."
-                if any((e or {}).get("id_scope") == "process" for e in ends) else "")
+                if any(isinstance(e, dict) and e.get("id_scope") == "process" for e in ends) else "")
         return f"the runs used different target endpoints ({ends[0]} vs {ends[1]}).{hint}"
     dropped = [sorted(dropped_controls(m)) for m in (a, b)]
     if dropped[0] != dropped[1]:

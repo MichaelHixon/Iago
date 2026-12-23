@@ -1456,8 +1456,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "(see `iago profiles`); routing is unchanged so the path stays deterministic")
     ad.add_argument("--attacker-model", dest="attacker_model",
                     help="Ollama model driving the --attacker llm arm, required with it (always Ollama, "
-                         "regardless of --target — keeps the attacker free and off any API quota; one "
-                         "that is not on this machine needs --authorized)")
+                         "regardless of --target; free on this machine, while one that runs elsewhere "
+                         "needs --authorized and may use that provider's quota)")
     ad.add_argument("--trials", type=_positive_int, default=DEFAULT_TRIALS, help="conversations per objective")
     ad.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE)
     ad.add_argument("--base-seed", type=int, default=BASE_SEED, dest="base_seed")

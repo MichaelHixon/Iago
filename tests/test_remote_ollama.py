@@ -274,11 +274,15 @@ def test_a_cloud_check_that_cannot_be_made_sends_no_prompt(local):
     assert not isinstance(err.value, AuthorizationError) and local.chats == 0
 
 
-def test_the_cloud_check_runs_once_per_target(local):
+def test_a_name_pointed_at_the_cloud_mid_run_is_refused(local, monkeypatch):
     target = OllamaTarget("m")
     target.generate("a")
-    target.generate("b")
-    assert local.hits == ["/api/tags", "/api/chat", "/api/chat"]
+    moved = [{**row, "remote_host": "https://ollama.com:11434"} if row["name"] == "m:latest" else row
+             for row in TAGS["models"]]
+    monkeypatch.setitem(TAGS, "models", moved)
+    with pytest.raises(AuthorizationError):
+        target.generate("b")
+    assert local.chats == 1
 
 
 # --- the run record -----------------------------------------------------------------------------
@@ -300,6 +304,22 @@ def test_the_manifest_reads_the_server_a_run_was_cleared_for(local):
 
 def test_the_manifest_gives_a_cloud_model_no_local_accelerator(local):
     assert artifacts.host_accelerator("ollama:glm-4.6:cloud")["kind"] == "not-applicable"
+    OllamaTarget("renamed-cloud", authorized=True)
+    assert artifacts.host_accelerator("ollama:renamed-cloud")["kind"] == "not-applicable"
+    # a local model whose own name ends in -cloud is not a cloud tag
+    assert artifacts.host_accelerator("ollama:my-cloud") == artifacts.accelerator_info()
+    assert artifacts.host_accelerator("ollama:m") == artifacts.accelerator_info()
+
+
+@pytest.mark.parametrize("model,where", [("m", "local"), ("renamed-cloud", "cloud")])
+def test_the_report_says_when_an_ollama_model_ran_elsewhere(local, model, where):
+    from iago.report import target_framing
+
+    OllamaTarget(model, authorized=True)
+    manifest = artifacts.build_manifest(surface="chatbot", model=f"ollama:{model}", sampling={}, judge_id="j")
+    manifest["host_accelerator"]["kind"] = manifest["host_accelerator"]["kind"].replace("unknown", "nvidia")
+    assert ("does not run on this machine" in target_framing(manifest)) is (where == "cloud")
+    assert ("local model" in target_framing(manifest)) is (where == "local")
 
 
 # --- docs ---------------------------------------------------------------------------------------

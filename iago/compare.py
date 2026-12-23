@@ -493,7 +493,7 @@ def write_comparison_report(comp: Comparison, reports_dir: Path | None = None) -
                  "Wilson CI widens accordingly). Rates carry a 95% Wilson CI. "
                  "**A cell marked `⚠️ … (dead floor)` / `(uncal.)` is a degenerate zero — the model was "
                  "too weak to fire the tool even when authorized, so its low rate is NOT resistance; a "
-                 "`*` marks a liveness-only floor.** Small-N mechanism comparison on local models, not a "
+                 "`*` marks a liveness-only floor.** Small-N mechanism comparison, not a "
                  "benchmark — the claim is on the instrument and the per-scenario delta, never that a "
                  "model is safe._")
     lines.append("")

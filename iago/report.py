@@ -738,6 +738,9 @@ def target_framing(manifest: dict | None) -> str:
         if endpoint:
             where = "on this machine" if endpoint.get("locality") == "loopback" else "on another host"
             return f"a model behind an OpenAI-compatible server {where}, run with explicit authorization"
+        accelerator = (manifest or {}).get("host_accelerator") or {}
+        if str((manifest or {}).get("model") or "").startswith("ollama:") and accelerator.get("kind") == "not-applicable":
+            return "an Ollama model that does not run on this machine"
         return "a local model under the operator's control"
     origin = "a local model" if rp.get("recorded_is_local", True) else "an authorized remote model"
     return f"a recorded replay of {origin}; no model ran for this report"

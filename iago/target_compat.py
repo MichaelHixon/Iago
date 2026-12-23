@@ -85,6 +85,8 @@ def _refused_control(exc: BaseException, sent: dict) -> str | None:
     if not isinstance(exc, OpenAIHTTPError) or exc.status != 400:
         return None
     param, code = exc.error.get("param"), exc.error.get("code")
+    if not isinstance(param, str) or not isinstance(code, str):
+        return None
     refusals = {"unsupported_parameter"} | ({"unsupported_value"} if param in ("temperature", "seed") else set())
     return param if param in sent and code in refusals else None
 
@@ -185,14 +187,12 @@ class CompatTarget(Target):
 
     def _choice(self, reply: object) -> tuple[dict, dict]:
         """(the first choice, its message), or RuntimeError for a reply that has none."""
-        try:
-            choice = reply["choices"][0]            # type: ignore[index]
-            message = choice["message"]
-            if isinstance(choice, dict) and isinstance(message, dict):
-                return choice, message
-        except (KeyError, IndexError, TypeError):
-            pass
-        shown = redact(json.dumps(reply, ensure_ascii=False, default=repr), self._key, 200)
+        choices = reply.get("choices") if isinstance(reply, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if isinstance(choice, dict) and isinstance(message, dict):
+            return choice, message
+        shown = self._scrub(json.dumps(reply, ensure_ascii=False))[:200]
         raise RuntimeError(f"target endpoint returned no message: {shown}")
 
     def _vendor(self, stop: str | None, category: str | None, served: str | None,
@@ -217,8 +217,9 @@ class CompatTarget(Target):
                 raise KeyEchoed("the target's reply contained the API key; the reply was discarded and "
                                 "the trial is left out of every rate")
         if not text.strip() and not refusal and finish != "content_filter":
-            raise RuntimeError(f"target endpoint returned an empty reply (finish_reason {finish!r})")
+            raise RuntimeError(f"target endpoint returned an empty reply (finish_reason {self._scrub(finish or 'none')})")
         out = (TruncatedVendorReply if finish == "length" and own_cap else VendorReply)(text)
+        finish, served = (v and self._scrub(v) for v in (finish, served))
         out.vendor = self._vendor("refusal" if refusal else finish, None, served,
                                   [n for n, src in (("finish_reason", choice), ("model", reply)) if n not in src])
         return out
