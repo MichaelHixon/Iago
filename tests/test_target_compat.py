@@ -285,6 +285,15 @@ def test_what_a_reply_says_beside_its_text_never_names_the_server_or_key(tmp_pat
     assert "corp.test" not in text and "<target host>" in text
 
 
+@pytest.mark.parametrize("finish,kept", [("length", False), ("stop", True)])
+def test_a_reply_cut_inside_the_key_is_discarded(tmp_path, finish, kept):
+    replies = [completion()[1]]
+    target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True,
+                          env={"IAGO_TARGET_API_KEY": "sk-SECRET-0123456789"},
+                          post=lambda *_: replies.pop() if replies else completion("it is sk-SECRET-01", finish)[1])
+    assert ("sk-SECRET-01" in _run(target, tmp_path).read_text()) is kept
+
+
 @pytest.mark.parametrize("key", ['quo"te-SECRET-01', "back\\slash-SECRET-01"])
 def test_a_key_json_would_escape_is_not_in_a_malformed_replys_error_row(tmp_path, key):
     replies = [completion()[1]]
@@ -481,10 +490,11 @@ def test_endpoint_or_dropped_control_differences_are_refused(server, tmp_path, r
         reader(a, _artifact(server, tmp_path, "c", sampling={**sampling, "unsupported_controls": ["seed"]}))
 
 
+@pytest.mark.parametrize("block", [None, {}, {"locality": "remote"}, {"locality": "remote", "id": ""}])
 @pytest.mark.parametrize("reader,error", READERS.values(), ids=READERS)
-def test_endpoint_never_recorded_matches_nothing(server, tmp_path, reader, error):
+def test_endpoint_never_recorded_matches_nothing(server, tmp_path, reader, error, block):
     # one timestamp for both: nothing else about two such runs may make them match
-    a, b = (_artifact(server, tmp_path, n, target_endpoint=None, created="2026-01-01") for n in "ab")
+    a, b = (_artifact(server, tmp_path, n, target_endpoint=block, created="2026-01-01") for n in "ab")
     with pytest.raises(error, match="not recorded"):
         reader(a, b)
 

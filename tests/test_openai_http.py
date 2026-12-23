@@ -5,7 +5,11 @@ A stdlib server on this machine answers; nothing here needs a network, a model o
 
 import http.server
 import json
+import random
+import re
 import threading
+import time
+from os.path import commonprefix
 from pathlib import Path
 
 import pytest
@@ -101,6 +105,86 @@ def test_a_key_json_would_escape_is_redacted_in_every_spelling(serve, key):
         with pytest.raises(OpenAIHTTPError) as exc:
             http_post(url, {"Authorization": f"Bearer {key}"}, {})
         assert "SECRET" not in exc.value.body + str(exc.value) and "[redacted]" in exc.value.body
+
+
+_CUT_KEY = 'sk-"SECRET\\0123456789/abcdef'
+
+
+@pytest.mark.parametrize("spell", [str, lambda k: json.dumps(k)[1:-1], lambda k: json.dumps(json.dumps(k))[1:-1],
+                                   lambda k: "".join(f"\\u{ord(c):04x}" for c in k), repr])
+def test_no_cut_through_a_key_leaves_its_start(spell):
+    written = spell(_CUT_KEY)
+    for n in range(1, len(written) + 1):
+        shown = redact("error: " + written[:n], _CUT_KEY)
+        # at most the three characters that are too few to tell from ordinary text
+        assert "SEC" not in shown and "\\u0053\\u0045" not in shown and len(shown) < 45
+
+
+def _write(text, layers):
+    """The text through each layer in turn. A layer escapes a prefix just as it escapes the whole."""
+    for kind, seed in layers:
+        if kind == "json":
+            text = json.dumps(text)[1:-1]
+        elif kind == "slash":
+            text = text.replace("/", "\\/")
+        else:
+            rng = random.Random(seed)
+            text = "".join(f"\\u{ord(c):04X}" if rng.random() < 0.3 else c for c in text)
+    return text
+
+
+def _plain(text):
+    """The text as a patient reader decodes it: no backslashes, then every escape undone in turn."""
+    text = text.replace("\\", "")
+    while (nxt := re.sub(r"u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text, count=1).replace("\\", "")) != text:
+        text = nxt
+    return text
+
+
+def test_random_keys_are_found_under_random_layers_of_escaping_and_cuts():
+    rng = random.Random(7)
+    for _ in range(3000):
+        key = "".join(rng.choice("KQZabuf019-_\"'\\\\/+=.!") for _ in range(rng.randint(12, 40))) + "K"
+        layers = [(rng.choice(["json", "slash", "unicode"]), rng.random()) for _ in range(rng.randint(0, 3))]
+        text = _write(key, layers)
+        shown = redact(f"<<{text}>>", key)
+        assert shown == "<<[redacted]>>", (key, text)
+        # Under four characters are not taken for the key. A cut ending in "u" and digits reads as
+        # half an escape, so a few more can stay there; never enough to be worth having.
+        cut = text[:rng.randint(1, len(text))]
+        if redact("<<" + cut, key) != "<<[redacted]":
+            assert len(commonprefix([_plain(cut), _plain(key)])) < 8, (key, cut)
+
+
+def test_a_hostile_reply_full_of_escapes_is_searched_in_linear_time():
+    for unit in ("\\", "\\u005c", "\\u", "u005c", "\\\\u004"):
+        text = unit * (1_000_000 // len(unit))
+        started = time.monotonic()
+        redact(text, KEY)
+        assert time.monotonic() - started < 10   # about a second; quadratic would take hours
+
+
+@pytest.mark.parametrize("before", ["", "a \\ b "])
+def test_a_cut_through_a_multibyte_character_does_not_hide_the_key(before):
+    raw = f"{before}sk-SECR\u00C9T-0123456789".encode()
+    shown = redact(raw[:raw.index("\u00C9".encode()) + 1].decode(errors="replace"), "sk-SECR\u00C9T-0123456789")
+    assert shown == f"{before}[redacted]"
+
+
+def test_a_key_across_the_error_read_limit_is_redacted(serve):
+    for kept in range(4, len(_CUT_KEY)):
+        url, _ = serve(500, b"x" * (65536 - kept) + _CUT_KEY.encode() + b" tail")
+        with pytest.raises(OpenAIHTTPError) as exc:
+            http_post(url, {"Authorization": f"Bearer {_CUT_KEY}"}, {})
+        assert exc.value.body.endswith("x[redacted]")
+
+
+def test_redaction_leaves_other_text_and_json_alone():
+    body = json.dumps({"error": {"param": "seed", "message": f'a "b" \\ {_CUT_KEY} \n \u00E9'}})
+    shown = redact(body, _CUT_KEY)
+    assert json.loads(shown)["error"] == {"param": "seed", "message": 'a "b" \\ [redacted] \n \u00E9'}
+    assert redact('no key \\ "here" sk-', _CUT_KEY) == 'no key \\ "here" sk-'
+    assert redact("x", "\\") == "x"
 
 
 def test_redaction_happens_before_the_cut():

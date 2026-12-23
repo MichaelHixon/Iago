@@ -125,6 +125,13 @@ COMMANDS = {
 }
 
 
+def _models_in(argv):
+    """Every model the command names, so a run that quietly skips one of them (an attacker that fell
+    back, a campaign leg that failed) does not count as reaching the server."""
+    return {m for flag, value in zip(argv, argv[1:]) if flag in ("--model", "--models", "--attacker-model")
+            for m in value.split(",")}
+
+
 def test_the_command_table_covers_every_parser_that_can_reach_ollama():
     # A new command with --target or --models must join COMMANDS, or be named here as API-only.
     import argparse
@@ -148,13 +155,18 @@ def test_command_refuses_a_remote_server_and_sends_nothing(remote, capsys, argv,
 @pytest.mark.parametrize("argv", COMMANDS.values(), ids=COMMANDS.keys())
 def test_command_reaches_a_remote_server_when_authorized(remote, argv):
     cli.main([*argv, "--authorized"])
-    assert remote.chats > 0
+    assert _models_in(argv) <= set(remote.asked)
 
 
 @pytest.mark.parametrize("argv", COMMANDS.values(), ids=COMMANDS.keys())
 def test_command_still_reaches_a_local_server_without_the_flag(local, argv):
     cli.main(argv)
-    assert local.chats > 0
+    assert _models_in(argv) <= set(local.asked)
+
+
+def test_the_llm_attacker_writes_turns_on_the_server_beyond_its_startup_ping(remote):
+    cli.main([*COMMANDS["adaptive-run-llm"], "--authorized"])
+    assert remote.asked.count("n") > 1
 
 
 def test_command_refuses_a_remote_attacker_model_before_the_target_is_built(remote, monkeypatch):

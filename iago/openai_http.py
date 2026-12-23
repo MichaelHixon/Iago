@@ -67,30 +67,75 @@ def check_endpoint(url: str, *, sends_key: bool, label: str = "judge") -> None:
                      f"got {parts.scheme or 'no'}:// for host {parts.hostname!r}")
 
 
-def _spellings(key: str) -> list[str]:
-    """The key as written, as a JSON string holds it, and as JSON quoted inside a JSON string holds
-    it, each with "/" plain or escaped. Longest first, so no spelling leaves part of another."""
-    found, level = set(), key
-    for _ in range(3):
-        found |= {level, level.replace("/", "\\/")}
-        level = json.dumps(level)[1:-1]
-    return sorted(found, key=len, reverse=True)
+_HEX = frozenset("0123456789abcdefABCDEF")
+#: The shortest start of a key treated as the key when the text was cut there.
+_MIN_PARTIAL = 4
+
+
+def _reduce(text: str, cut: bool = False) -> tuple[str, list[tuple[int, int]]]:
+    """The text with every backslash dropped and every "u" plus four hex digits turned into its
+    character, plus where each remaining character sits in the original. JSON and repr, nested to any
+    depth, only add those, so a key and any escaped form of it reduce to the same string. With "cut",
+    what a cut can leave of an escape at the end ("u" and up to three digits) is dropped."""
+    chars: list[str] = []
+    places: list[tuple[int, int]] = []
+
+    def ends_in_escape(digits: int) -> bool:
+        return chars[-digits - 1:-digits or None] == ["u"] and (not digits or _HEX.issuperset(chars[-digits:]))
+
+    start = None
+    for i, char in enumerate(text):
+        start = i if start is None else start
+        if char == "\\":
+            continue
+        chars.append(char)
+        places.append((start, i + 1))
+        start = None
+        while char in _HEX and ends_in_escape(4):   # the new character may finish an outer escape
+            char, first = chr(int("".join(chars[-4:]), 16)), places[-5][0]
+            del chars[-5:], places[-5:]
+            if char == "\\":
+                start = first
+            else:
+                chars.append(char)
+                places.append((first, i + 1))
+    while cut and (left := next((n for n in range(4) if ends_in_escape(n)), None)) is not None:
+        del chars[-left - 1:], places[-left - 1:]
+    return "".join(chars), places
+
+
+def _key_spans(text: str, key: str, cut: bool) -> list[tuple[int, int]]:
+    """Where the key is in the text. With "cut", the start of a key at the very end counts too."""
+    whole = text.rstrip("\ufffd") if cut else text   # half a character, decoded
+    places = None
+    if "\\" in whole or "\\" in key:
+        (whole, places), (key, _) = _reduce(whole, cut), _reduce(key)
+    if not key:
+        return []
+    found, at = [], 0
+    while (i := whole.find(key, at)) >= 0:
+        at = i + len(key)
+        found.append((places[i][0], places[at - 1][1]) if places else (i, at))
+    if cut:
+        for n in range(min(len(key) - 1, len(whole) - at), _MIN_PARTIAL - 1, -1):
+            if whole.endswith(key[:n]):
+                i = len(whole) - n
+                found.append((places[i][0] if places else i, len(text)))
+                break
+    return found
+
+
+def has_key(text: str, key: str, *, cut: bool = False) -> bool:
+    """Whether the text contains the key in any spelling, or ends inside it when it was cut."""
+    return bool(_key_spans(text, key, cut))
 
 
 def redact(text: str, key: str | None, limit: int | None = None) -> str:
-    """Remove the key from server text, THEN bound it. The reverse order lets a key echoed near the
-    cut survive as a long prefix."""
-    for spelling in _spellings(key) if key else ():
-        text = text.replace(spelling, "[redacted]")
+    """Remove the key from server text, THEN bound it. The text may itself have been cut, by a read
+    limit or a dropped connection, so the start of a key at its end is removed too."""
+    for start, end in reversed(_key_spans(text, key, True) if key else []):
+        text = f"{text[:start]}[redacted]{text[end:]}"
     return text[:limit]
-
-
-def _plain_json(text: str) -> str:
-    """`text` with any `\\uXXXX` spelling of an ordinary character undone, when it is JSON."""
-    try:
-        return json.dumps(json.loads(text), ensure_ascii=False)
-    except ValueError:
-        return text
 
 
 def key_of(headers: dict) -> str | None:
@@ -115,7 +160,7 @@ def http_post(url: str, headers: dict, body: dict, timeout: float | None = 300.0
                                   status=exc.code) from None
         # Other bodies name the problem (unknown model, bad schema) and are kept, with the key
         # redacted in case a server echoes the request.
-        text = redact(_plain_json(exc.read(_MAX_ERROR_BYTES).decode(errors="replace")), key)
+        text = redact(exc.read(_MAX_ERROR_BYTES).decode(errors="replace"), key)
         raise OpenAIHTTPError(f"{label} endpoint returned HTTP {exc.code}: {text[:300]}",
                               status=exc.code, body=text) from None
     if len(raw) > MAX_REPLY_BYTES:

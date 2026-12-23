@@ -656,12 +656,13 @@ class _NotRecorded:
 
 
 def endpoint_of(manifest: dict | None) -> object:
-    """The run's `target_endpoint` block, None for a backend that has none. A compat run without one
-    (it stopped early) gets a value that never matches."""
+    """The run's `target_endpoint` block, None for a backend that has none. A compat run whose block
+    is missing (it stopped early) or has no id gets a value that never matches."""
     m = manifest or {}
-    if m.get("target_endpoint") or not str(m.get("model") or "").startswith("compat:"):
-        return m.get("target_endpoint")
-    return _NotRecorded()
+    block = m.get("target_endpoint")
+    if str(m.get("model") or "").startswith("compat:") and not (isinstance(block, dict) and block.get("id")):
+        return _NotRecorded()
+    return block
 
 
 def stamp_manifest(path: Path, fields: dict) -> None:

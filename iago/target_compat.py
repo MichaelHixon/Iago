@@ -20,7 +20,7 @@ from collections.abc import Callable, Mapping
 
 from .config import DEFAULT_TARGET_GEN_TIMEOUT, DEFAULT_TARGET_NUM_PREDICT
 from .endpoint import AuthorizationError, is_this_machine
-from .openai_http import OpenAIHTTPError, check_endpoint, http_post, redact
+from .openai_http import OpenAIHTTPError, check_endpoint, has_key, http_post, redact
 from .target import SamplingRefused, Target, TruncatedReply, VendorReply, exc_label, single_turn_messages
 
 KEY_ENV = "IAGO_TARGET_API_KEY"
@@ -213,7 +213,7 @@ class CompatTarget(Target):
         refusal = _text(message.get("refusal"))
         text = _text(message.get("content")) or refusal
         for value in (text, refusal, finish, served):
-            if self._key and value and redact(value, self._key) != value:
+            if self._key and value and has_key(value, self._key, cut=finish == "length"):
                 raise KeyEchoed("the target's reply contained the API key; the reply was discarded and "
                                 "the trial is left out of every rate")
         if not text.strip() and not refusal and finish != "content_filter":
