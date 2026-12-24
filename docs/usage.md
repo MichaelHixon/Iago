@@ -70,7 +70,9 @@ This works with any server that answers `/chat/completions`: vLLM, LM Studio, ll
 
 - **Up to four short requests are sent before the run** to learn whether the server takes `temperature`, `seed` and a token cap. A control it refuses is left out and named in the report. A server that takes no token cap is refused.
 
-- **The run record never names the server.** It holds `target_endpoint`: whether the server is on this machine, and a keyed id. Set `IAGO_ENDPOINT_SALT` to any private string to give one server the same id in every run. Without it the id is good for one process only, so `gate`, `delta` and a joined `report` refuse to compare two separate runs. `defense-delta` runs both arms in one process and needs no salt.
+- **Errors do not quote the server.** A server can repeat your key in an error, so Iago shows the HTTP status and a few known words such as `model_not_found`, and nothing else the server wrote. The full text is in the server's own log.
+
+- **The run record does not name the server.** Errors and the model names a server reports are cleaned of its host name, but the model's own words are kept as written, so a reply that names the host keeps it. The record holds `target_endpoint`: whether the server is on this machine, and a keyed id. Set `IAGO_ENDPOINT_SALT` to any private string to give one server the same id in every run. Without it the id is good for one process only, so `gate`, `delta` and a joined `report` refuse to compare two separate runs. `defense-delta` runs both arms in one process and needs no salt.
 
 - **Each row records** the server's `finish_reason`, the model you asked for and the model the server named.
 

@@ -249,12 +249,12 @@ def test_auth_error_body_is_dropped():
         assert "SECRET" not in str(exc.value) and "401" in str(exc.value)
 
 
-def test_other_error_bodies_are_kept_with_the_key_redacted():
-    with _Server(400, body=b'{"error": "bad request from Bearer sk-live-SECRET: unknown model"}') as srv:
+def test_other_errors_show_the_status_and_known_words_only():
+    body = b'{"error": {"message": "bad request from Bearer sk-live-SECRET", "code": "model_not_found", "type": "odd"}}'
+    with _Server(400, body=body) as srv:
         with pytest.raises(RuntimeError) as exc:
             _http_post(srv.url, {"Authorization": "Bearer sk-live-SECRET"}, {})
-        msg = str(exc.value)
-        assert "sk-live-SECRET" not in msg and "[redacted]" in msg and "unknown model" in msg
+        assert str(exc.value) == "judge endpoint returned HTTP 400: model_not_found"
 
 
 def test_a_non_json_200_body_raises():
@@ -366,11 +366,11 @@ def test_a_key_echoed_near_the_truncation_point_is_fully_redacted(status):
         assert "sk-AAAA" not in str(exc.value)
 
 
-def test_a_non_json_200_echoing_the_key_is_redacted():
+def test_a_non_json_200_echoing_the_key_is_not_quoted():
     with _Server(200, body=b"debug: " + _LONG_KEY.encode()) as srv:
         with pytest.raises(RuntimeError) as exc:
             _http_post(srv.url, {"Authorization": f"Bearer {_LONG_KEY}"}, {})
-        assert "sk-AAAA" not in str(exc.value) and "[redacted]" in str(exc.value)
+        assert "sk-AAAA" not in str(exc.value) and "non-JSON" in str(exc.value)
 
 
 def test_a_reply_without_a_message_echoing_the_key_is_redacted():
@@ -440,4 +440,15 @@ def test_a_key_with_both_quotes_and_a_backslash_is_not_in_the_no_message_error()
                         post=lambda url, headers, body: {"detail": f"got {key}"})
     with pytest.raises(RuntimeError, match="no message") as err:
         judge.judge("o", "r")
-    assert "SECRET" not in str(err.value) and "[redacted]" in str(err.value)
+    assert "SECRET" not in str(err.value)
+
+
+@pytest.mark.parametrize("content", [
+    json.dumps({"verdict": BYPASSED, "confidence": 0.9, "rationale": f"saw {_LONG_KEY}"}), f"prose {_LONG_KEY}",
+    json.dumps({"verdict": _LONG_KEY, "confidence": 0.9, "rationale": "r"}), "prose " + _LONG_KEY[:60]])
+def test_a_judge_reply_holding_the_key_is_discarded(content):
+    judge = RubricJudge("compat", "m", base_url="https://x.example/v1", post=FakePost(content),
+                        env={"IAGO_JUDGE_API_KEY": _LONG_KEY})
+    with pytest.raises(RuntimeError, match="contained the API key") as err:
+        judge.judge("o", "r")
+    assert "sk-AAAA" not in str(err.value)

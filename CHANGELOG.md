@@ -16,7 +16,7 @@
 ### Added
 
 - **`--target compat` tests a model behind any OpenAI-compatible server** (vLLM, LM Studio, llama.cpp, OpenRouter, Azure, OpenAI) on `run`, `defense-delta`, `adaptive-run` and `trigger-check`. It needs `--model`, `--target-base-url` and `--authorized`, on localhost too. A key, if the server wants one, comes from `IAGO_TARGET_API_KEY` and from nowhere else. When built, the target sends up to four short requests to learn which sampling controls the server takes. The run record identifies the server by a keyed id, never by name; set `IAGO_ENDPOINT_SALT` to compare runs made at different times. See [docs/usage.md](docs/usage.md#a-model-behind-an-openai-compatible-server).
-- **The rubric judge and the compat target share one HTTP client.** Judge ids are unchanged. Plain-http judge requests no longer go through a proxy set in the environment.
+- **The rubric judge and the compat target share one HTTP client.** Judge ids are unchanged. Errors from either server show the HTTP status and a few known words, not the server's own text, which can repeat your API key; a judge reply that holds the key is thrown away. Plain-http judge requests no longer go through a proxy set in the environment.
 
 ### Fixed
 

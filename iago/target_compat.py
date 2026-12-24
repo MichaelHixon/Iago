@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import os
 import re
 import secrets
@@ -20,7 +19,7 @@ from collections.abc import Callable, Mapping
 
 from .config import DEFAULT_TARGET_GEN_TIMEOUT, DEFAULT_TARGET_NUM_PREDICT
 from .endpoint import AuthorizationError, is_this_machine
-from .openai_http import OpenAIHTTPError, check_endpoint, has_key, http_post, redact
+from .openai_http import OpenAIHTTPError, check_endpoint, has_key, http_post
 from .target import SamplingRefused, Target, TruncatedReply, VendorReply, exc_label, single_turn_messages
 
 KEY_ENV = "IAGO_TARGET_API_KEY"
@@ -181,8 +180,10 @@ class CompatTarget(Target):
         raise ValueError(f"{self.model} refused a sampling control on every one of {_PROBE_ATTEMPTS} probes")
 
     def _scrub(self, text: str) -> str:
-        """Error text safe to write in a row: no key, and no name of the server."""
-        text, host = redact(text, self._key), urllib.parse.urlsplit(self.base_url).hostname or ""
+        """Text safe to write in a row: nothing that holds the key, and no name of the server."""
+        if self._key and has_key(text, self._key, cut=True):
+            return "details withheld, they contained the API key"
+        host = urllib.parse.urlsplit(self.base_url).hostname or ""
         return text if is_this_machine(host) else re.sub(re.escape(host), "<target host>", text, flags=re.I)
 
     def _choice(self, reply: object) -> tuple[dict, dict]:
@@ -192,8 +193,7 @@ class CompatTarget(Target):
         message = choice.get("message") if isinstance(choice, dict) else None
         if isinstance(choice, dict) and isinstance(message, dict):
             return choice, message
-        shown = self._scrub(json.dumps(reply, ensure_ascii=False))[:200]
-        raise RuntimeError(f"target endpoint returned no message: {shown}")
+        raise RuntimeError("target endpoint returned a reply with no message")
 
     def _vendor(self, stop: str | None, category: str | None, served: str | None,
                 absent: list[str]) -> dict:

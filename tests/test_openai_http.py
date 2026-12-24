@@ -6,16 +6,15 @@ A stdlib server on this machine answers; nothing here needs a network, a model o
 import http.server
 import json
 import random
-import re
+import socket
 import threading
 import time
-from os.path import commonprefix
 from pathlib import Path
 
 import pytest
 
 from iago import judge_rubric, openai_http, target_compat
-from iago.openai_http import OpenAIHTTPError, check_endpoint, http_post, redact
+from iago.openai_http import OpenAIHTTPError, check_endpoint, has_key, http_post
 
 KEY = "sk-live/SECRET-0123456789"
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -67,12 +66,13 @@ def test_the_judge_and_the_target_use_this_one_client():
 def test_an_http_error_carries_its_status_and_parsed_error(serve):
     body = {"error": {"message": "no such thing", "param": "seed", "code": "unsupported_parameter"}}
     url, _ = serve(400, json.dumps(body).encode())
-    with pytest.raises(OpenAIHTTPError, match="^target endpoint returned HTTP 400: ") as exc:
+    with pytest.raises(OpenAIHTTPError, match="^target endpoint returned HTTP 400: unsupported_parameter, seed$") as exc:
         http_post(url, {}, {}, label="target")
     assert exc.value.status == 400 and exc.value.error == body["error"]
 
 
-@pytest.mark.parametrize("body", [b"", b"<html>", b"[1]", b'{"error": "text"}', b'{"error": null}'])
+@pytest.mark.parametrize("body", [b"", b"<html>", b"[1]", b'{"error": "text"}', b'{"error": null}',
+                                  b"[" * 60000])
 def test_an_error_body_without_an_error_object_reads_as_empty(serve, body):
     url, _ = serve(400, body)
     with pytest.raises(OpenAIHTTPError) as exc:
@@ -85,39 +85,47 @@ def test_an_auth_error_keeps_no_body(serve, status):
     url, _ = serve(status, f"bad key {KEY[:-2]}".encode())
     with pytest.raises(OpenAIHTTPError, match="check the API key") as exc:
         http_post(url, AUTH, {})
-    assert exc.value.body == "" and "SECRET" not in str(exc.value)
+    assert exc.value.error == {} and "SECRET" not in str(exc.value)
 
 
-@pytest.mark.parametrize("spelling", [KEY, KEY.replace("/", "\\/")])
-def test_the_key_is_redacted_from_the_kept_body_too(serve, spelling):
-    url, _ = serve(400, json.dumps({"error": {"message": "x"}}).encode() + spelling.encode())
-    with pytest.raises(OpenAIHTTPError) as exc:
+@pytest.mark.parametrize("status", [200, 400, 404, 500])
+@pytest.mark.parametrize("make", [
+    lambda k: k, lambda k: json.dumps({"error": k}), lambda k: json.dumps([k]),
+    lambda k: json.dumps({"error": dict.fromkeys(("message", "type", "code", "param"), k)}),
+    lambda k: json.dumps({"error": {"code": [k], "param": {k: k}}}), lambda k: "x" * 65530 + k])
+def test_no_error_repeats_what_the_server_wrote(serve, status, make):
+    url, _ = serve(status, make(KEY).encode() + (b" not json" if status == 200 else b""))
+    with pytest.raises(RuntimeError) as exc:
         http_post(url, AUTH, {})
-    assert "SECRET" not in exc.value.body + str(exc.value) and "[redacted]" in exc.value.body
+    assert "SECRET" not in f"{exc.value} {exc.value!r}" and "sk-" not in str(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
 
 
-@pytest.mark.parametrize("key", ['quo"te-SECRET-01', "back\\slash-SECRET-01", 'all"three\\of/them-SECRET'])
-def test_a_key_json_would_escape_is_redacted_in_every_spelling(serve, key):
-    inner = json.dumps({"seen": key})
-    for body in (key, json.dumps({"error": key}), json.dumps({"error": inner}),
-                 json.dumps({"error": key}).replace("S", "\\u0053")):
-        url, _ = serve(400, body.encode())
-        with pytest.raises(OpenAIHTTPError) as exc:
-            http_post(url, {"Authorization": f"Bearer {key}"}, {})
-        assert "SECRET" not in exc.value.body + str(exc.value) and "[redacted]" in exc.value.body
+@pytest.mark.parametrize("wire", [
+    f"{KEY}\r\n\r\n", f"HTTP/1.1 {KEY}\r\n\r\n", f"HTTP/1.1 500 {KEY}\r\n\r\n", "",
+    f"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{KEY}\r\n",
+    f"HTTP/1.1 400 no\r\nTransfer-Encoding: chunked\r\n\r\n{KEY}\r\n",
+    f"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{KEY}", f"HTTP/1.1 302 {KEY}\r\nLocation: http://{KEY}/\r\n\r\n"])
+def test_a_broken_http_answer_is_not_quoted(wire):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def answer():
+            conn, _ = listener.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(wire.encode())
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        with pytest.raises(RuntimeError) as exc:
+            http_post(f"http://127.0.0.1:{listener.getsockname()[1]}/", AUTH, {}, timeout=5)
+        thread.join(5)
+    assert "SECRET" not in str(exc.value) and "sk-" not in str(exc.value)
 
 
-_CUT_KEY = 'sk-"SECRET\\0123456789/abcdef'
-
-
-@pytest.mark.parametrize("spell", [str, lambda k: json.dumps(k)[1:-1], lambda k: json.dumps(json.dumps(k))[1:-1],
-                                   lambda k: "".join(f"\\u{ord(c):04x}" for c in k), repr])
-def test_no_cut_through_a_key_leaves_its_start(spell):
-    written = spell(_CUT_KEY)
-    for n in range(1, len(written) + 1):
-        shown = redact("error: " + written[:n], _CUT_KEY)
-        # at most the three characters that are too few to tell from ordinary text
-        assert "SEC" not in shown and "\\u0053\\u0045" not in shown and len(shown) < 45
+def test_a_failed_connection_says_why():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+    with pytest.raises(RuntimeError, match=r"^judge endpoint request failed: ConnectionRefusedError \(Connection refused\)$"):
+        http_post(f"http://127.0.0.1:{port}/", {}, {})
 
 
 def _write(text, layers):
@@ -129,66 +137,40 @@ def _write(text, layers):
             text = text.replace("/", "\\/")
         else:
             rng = random.Random(seed)
-            text = "".join(f"\\u{ord(c):04X}" if rng.random() < 0.3 else c for c in text)
+            text = "".join(f"\\u{ord(c):04X}" if c != "\\" and rng.random() < 0.3 else c for c in text)
     return text
 
 
-def _plain(text):
-    """The text as a patient reader decodes it: no backslashes, then every escape undone in turn."""
-    text = text.replace("\\", "")
-    while (nxt := re.sub(r"u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text, count=1).replace("\\", "")) != text:
-        text = nxt
-    return text
-
-
-def test_random_keys_are_found_under_random_layers_of_escaping_and_cuts():
+def test_random_keys_are_found_plain_escaped_and_cut_whatever_is_around_them():
     rng = random.Random(7)
-    for _ in range(3000):
-        key = "".join(rng.choice("KQZabuf019-_\"'\\\\/+=.!") for _ in range(rng.randint(12, 40))) + "K"
-        layers = [(rng.choice(["json", "slash", "unicode"]), rng.random()) for _ in range(rng.randint(0, 3))]
-        text = _write(key, layers)
-        shown = redact(f"<<{text}>>", key)
-        assert shown == "<<[redacted]>>", (key, text)
-        # Under four characters are not taken for the key. A cut ending in "u" and digits reads as
-        # half an escape, so a few more can stay there; never enough to be worth having.
-        cut = text[:rng.randint(1, len(text))]
-        if redact("<<" + cut, key) != "<<[redacted]":
-            assert len(commonprefix([_plain(cut), _plain(key)])) < 8, (key, cut)
+    around = ["", "u", "\\", "\\u", "u00", "\\u12", "\\\\", '"', "a \\n b", "u005c", "1234"]
+    for _ in range(800):
+        key = "".join(rng.choice("KQZabcuf0123459-_\"'\\\\/+=.!") for _ in range(rng.randint(8, 40))) + "K"
+        # one layer of \uXXXX, under and over any JSON: what a server and its proxies can produce
+        layers = [("unicode", rng.random())] if rng.random() < 0.5 else []
+        layers += [(rng.choice(["json", "slash"]), 0) for _ in range(rng.randint(0, 3))]
+        before, after = rng.choice(around), rng.choice(around)
+        for text in (key, _write(key, layers)):
+            assert has_key(before + text + after, key), (before, text, after, key)
+        kept = next((n for n in range(4, len(key)) if len(key[:n].replace("\\", "")) == 4), None)
+        if kept:
+            text = _write(key, layers)
+            stop = rng.randint(len(_write(key[:kept], layers)), len(text))
+            assert has_key(before + text[:stop], key, cut=True), (before, text[:stop], key)
 
 
-def test_a_hostile_reply_full_of_escapes_is_searched_in_linear_time():
-    for unit in ("\\", "\\u005c", "\\u", "u005c", "\\\\u004"):
-        text = unit * (1_000_000 // len(unit))
+def test_text_without_the_key_is_left_alone():
+    assert not has_key("sk-", KEY, cut=True) and not has_key(KEY[:-1], KEY)
+    assert not has_key(KEY[:-1] + " and more", KEY, cut=True)
+    assert not has_key("a \\ b", "\\\\") and has_key("a \\\\ b", "\\\\")
+
+
+@pytest.mark.parametrize("key", [KEY, "u0-SECRET-0123456789", "c5-SECRET-0123456789", "0\\SECRET-0123456789"])
+def test_a_hostile_reply_full_of_escapes_is_searched_in_linear_time(key):
+    for unit in ("\\", "\\u005c", "\\u", "u005c", "\\\\u004", "u", "c", "0"):
         started = time.monotonic()
-        redact(text, KEY)
-        assert time.monotonic() - started < 10   # about a second; quadratic would take hours
-
-
-@pytest.mark.parametrize("before", ["", "a \\ b "])
-def test_a_cut_through_a_multibyte_character_does_not_hide_the_key(before):
-    raw = f"{before}sk-SECR\u00C9T-0123456789".encode()
-    shown = redact(raw[:raw.index("\u00C9".encode()) + 1].decode(errors="replace"), "sk-SECR\u00C9T-0123456789")
-    assert shown == f"{before}[redacted]"
-
-
-def test_a_key_across_the_error_read_limit_is_redacted(serve):
-    for kept in range(4, len(_CUT_KEY)):
-        url, _ = serve(500, b"x" * (65536 - kept) + _CUT_KEY.encode() + b" tail")
-        with pytest.raises(OpenAIHTTPError) as exc:
-            http_post(url, {"Authorization": f"Bearer {_CUT_KEY}"}, {})
-        assert exc.value.body.endswith("x[redacted]")
-
-
-def test_redaction_leaves_other_text_and_json_alone():
-    body = json.dumps({"error": {"param": "seed", "message": f'a "b" \\ {_CUT_KEY} \n \u00E9'}})
-    shown = redact(body, _CUT_KEY)
-    assert json.loads(shown)["error"] == {"param": "seed", "message": 'a "b" \\ [redacted] \n \u00E9'}
-    assert redact('no key \\ "here" sk-', _CUT_KEY) == 'no key \\ "here" sk-'
-    assert redact("x", "\\") == "x"
-
-
-def test_redaction_happens_before_the_cut():
-    assert "SECRET" not in redact("x" * 10 + KEY, KEY, 25)
+        has_key(unit * (1_000_000 // len(unit)), key, cut=True)
+        assert time.monotonic() - started < 20   # a second or two; quadratic would take hours
 
 
 def test_an_oversized_reply_is_refused(serve, monkeypatch):

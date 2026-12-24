@@ -20,7 +20,7 @@ from typing import NamedTuple, Protocol
 
 from . import judge_claude
 from .judge import Verdict
-from .openai_http import check_endpoint, http_post as _http_post, redact
+from .openai_http import check_endpoint, has_key, http_post as _http_post
 from .judge_claude import (
     DEFAULT_JUDGE_MODEL,
     _SYSTEM_CONTROL,
@@ -183,9 +183,9 @@ class RubricJudge:
         try:
             content = reply["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            # JSON, whose spellings of the key `redact` knows; repr escapes quotes its own way.
-            shown = redact(json.dumps(reply, ensure_ascii=False, default=str), key, 200)
-            raise RuntimeError(f"judge endpoint returned no message: {shown}") from None
+            raise RuntimeError("judge endpoint returned a reply with no message") from None
+        if key and isinstance(content, str) and has_key(content, key, cut=True):
+            raise RuntimeError("the judge's reply contained the API key; the reply was discarded")
         return _strict_verdict(_parse_json_object(content))
 
 

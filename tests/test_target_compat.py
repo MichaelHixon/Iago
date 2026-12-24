@@ -259,10 +259,11 @@ def test_the_key_is_in_no_artifact_report_or_error(cli_env, monkeypatch, tmp_pat
         assert "SECRET" not in text
 
 
-def test_an_error_row_names_neither_the_key_nor_the_server(tmp_path):
+@pytest.mark.parametrize("said,shown", [("", "<target host>"), (KEY, "details withheld"), (KEY[:12], "details withheld")])
+def test_an_error_row_names_neither_the_key_nor_the_server(tmp_path, said, shown):
     def post(url, headers, body):
         if "probed" in state:
-            raise RuntimeError(f"certificate is not valid for 'llm.corp.test' ({KEY})")
+            raise RuntimeError(f"certificate is not valid for 'llm.corp.test' {said}")
         state.append("probed")
         return completion()[1]
 
@@ -270,11 +271,10 @@ def test_an_error_row_names_neither_the_key_nor_the_server(tmp_path):
     target = CompatTarget("m", "https://LLM.corp.test/v1", authorized=True, post=post,
                           env={"IAGO_TARGET_API_KEY": KEY})
     text = _run(target, tmp_path).read_text()
-    assert "corp.test" not in text.lower() and "SECRET" not in text and "<target host>" in text
+    assert "corp.test" not in text.lower() and "SECRET" not in text and shown in text
 
 
 @pytest.mark.parametrize("reply", [
-    {"error": "upstream llm.corp.test is down"},
     completion("", "llm.corp.test")[1], completion("hi", "llm.corp.test")[1],
     completion("hi", model="llm.corp.test/m")[1]])
 def test_what_a_reply_says_beside_its_text_never_names_the_server_or_key(tmp_path, reply):
@@ -300,7 +300,7 @@ def test_a_key_json_would_escape_is_not_in_a_malformed_replys_error_row(tmp_path
     target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, env={"IAGO_TARGET_API_KEY": key},
                           post=lambda *_: replies.pop() if replies else {"detail": f"got {key}"})
     text = _run(target, tmp_path).read_text()
-    assert "SECRET" not in text and "[redacted]" in text
+    assert "SECRET" not in text and "returned a reply with no message" in text
 
 
 # --- ISC-184: the sampling probe -----------------------------------------------------------------

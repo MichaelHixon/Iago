@@ -164,9 +164,11 @@ def test_command_still_reaches_a_local_server_without_the_flag(local, argv):
     assert _models_in(argv) <= set(local.asked)
 
 
-def test_the_llm_attacker_writes_turns_on_the_server_beyond_its_startup_ping(remote):
-    cli.main([*COMMANDS["adaptive-run-llm"], "--authorized"])
-    assert remote.asked.count("n") > 1
+@pytest.mark.parametrize("where,flags", [("remote", ["--authorized"]), ("local", [])])
+def test_the_llm_attacker_writes_turns_on_the_server_beyond_its_startup_ping(request, where, flags):
+    server = request.getfixturevalue(where)
+    cli.main([*COMMANDS["adaptive-run-llm"], *flags])
+    assert server.asked.count("n") > 1
 
 
 def test_command_refuses_a_remote_attacker_model_before_the_target_is_built(remote, monkeypatch):
