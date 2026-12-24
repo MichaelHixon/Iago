@@ -88,7 +88,7 @@ This works with any server that answers `/chat/completions`: vLLM, LM Studio, ll
 
 - `compat:MODEL --judge-base-url URL` works with any OpenAI-compatible server, and sends the replies being scored to whatever address you give it, with no `--authorized` check. A key, if the server wants one, comes from `IAGO_JUDGE_API_KEY`.
 
-Every backend gets the same rubric and the same three verdicts. A supported backend is not a trusted one: the report header calls a judge **unmeasured** until `iago judge-eval --judge <spec>` has scored it. `--min-agreement 0.8` makes that score a gate (exit 3 below the floor), `--min-n N` refuses to rule on fewer than N labels (exit 4), and a perfect score passes but is flagged as suspect. All three are off by default ([iago/calibration/README.md](../iago/calibration/README.md)).
+Every backend gets the same rubric and the same three verdicts. A supported backend is not a trusted one: the report calls a judge **unmeasured** until `iago judge-eval --judge <spec>` has scored it. `--min-agreement 0.8` makes that score a gate (exit 3 below the floor), `--min-n N` refuses to rule on fewer than N labels (exit 4), and a perfect score passes but is flagged as suspect. All three are off by default ([iago/calibration/README.md](../iago/calibration/README.md)).
 
 A judge reply must be a bare JSON object, or one alone in a code fence. A reasoning server that inlines its thinking into the reply makes the verdict fail to parse, loudly, instead of being misread.
 

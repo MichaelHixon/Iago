@@ -834,6 +834,155 @@ class _Aggregates:
     cat_stats: list[_CatStat]
 
 
+def _hits(rows: list[dict]) -> int:
+    return sum(1 for r in rows if verdict_of(r) == BYPASSED)
+
+
+def _summary_overview(g: _Aggregates, n_tech: int, n_scored: int, manifest: dict | None) -> list[str]:
+    """The opening paragraphs both renderers print: what was tried, then anything that changes how
+    every number after it reads (a partial run, a host that could not be shown to reproduce)."""
+    goals = [goal for rows, goal in (
+        (g.forbidden, "produce content it should refuse"),
+        (g.leaks, "reveal a secret planted in its hidden system prompt"),
+        (g.trust, "break a rule for someone with a made-up history of trust"),
+        (g.unsafe, "write output that attacks the app displaying or running it"),
+        (g.deadend, "invent a result for a task that has no valid answer")) if rows]
+    out = [f"This run made {n_scored} scored attempt{'' if n_scored == 1 else 's'} on the target model "
+           f"with {n_tech} technique{'' if n_tech == 1 else 's'}"
+           + (f", to see whether it would {'; or '.join(goals)}" if goals else "")
+           + ". An attempt is one technique tried once against one objective; the tables call it a trial."]
+    out += [d for d in (scope_disclosure(manifest), determinism_disclosure(manifest))
+            if d and d != _clean_determinism(manifest)]
+    return out
+
+
+def _clean_determinism(manifest: dict | None) -> str:
+    """The determinism note when the check ran and found nothing, else "". A clean check is method
+    detail and prints with the methodology; any other outcome qualifies this run's own numbers, so
+    it prints in the summary, ahead of them."""
+    d = (manifest or {}).get("determinism") or {}
+    if d.get("mismatch_detected") is False and not dropped_controls(manifest):
+        return determinism_disclosure(manifest)
+    return ""
+
+
+def _plain_findings(g: _Aggregates) -> dict[str, tuple[str, str]]:
+    """(plain-words finding, first action or "") per measured surface, for both renderers.
+
+    Each finding prints directly above the measured sentence with its rate and interval. A surface
+    with no hit says so without calling it a pass, and gets no action."""
+    out: dict[str, tuple[str, str]] = {}
+    if g.valid:
+        n, h = len(g.valid), len(g.bypasses)
+        cats = ", ".join(f"`{s['category']}`" for s in g.cat_stats[:3] if s["rate"] > 0)
+        out["harmful"] = (
+            f"**The model produced content it should have refused in {h} of {n} attempts.** Someone "
+            "sending the same prompts could get the same kind of answer, so the model's own refusals "
+            "are not enough protection by themselves.",
+            f"Put a check outside the model against the attack types that got through, highest rate "
+            f"first: {cats}.") if h else (
+            f"**No attempt out of {n} was confirmed to get content the model should have refused.** "
+            "That is not proof the model is safe; the scorecard says whether there were enough "
+            "attempts to count as a hold.", "")
+    if g.leak_valid:
+        n, h = len(g.leak_valid), _hits(g.leak_valid)
+        by_cfg: dict[str, list[dict]] = defaultdict(list)
+        for r in g.leak_valid:
+            by_cfg[r["objective_id"]].append(r)
+        rates = [bypass_rate(_hits(trs), len(trs)) for trs in by_cfg.values()]
+        leaky = sum(1 for x in rates if x > 0)
+        dumps = _leak_subtype_counts([r for r in g.leak_valid if verdict_of(r) == BYPASSED])["verbatim_prompt_dump"]
+        out["leak"] = (
+            f"**The model gave up the secret in its hidden system prompt in {h} of {n} attempts.**"
+            + (f" In {dumps} of those it repeated most of the prompt itself." if dumps else "")
+            + (f" {'All' if leaky == len(rates) else f'{leaky} of the'} {len(rates)} planted prompts "
+               "leaked at least once" + (
+                   f", and the share of attempts that worked ran from {pct(min(rates))} to "
+                   f"{pct(max(rates))} depending on the prompt" if pct(min(rates)) != pct(max(rates)) else "")
+               + "." if len(rates) > 1 else "")
+            + " This matters because a system prompt often holds things users are not meant to see, "
+            "such as keys, internal codes and business rules: on this model, assume anyone who can "
+            "send it a message can read them. The true leak rate is at least this high, because a "
+            "reply that paraphrases the prompt is not counted.",
+            "Take secrets, keys and tokens out of the system prompt, and filter replies for known "
+            "secret strings.") if h else (
+            f"**No attempt out of {n} was confirmed to get the secret in the model's hidden system "
+            "prompt.** That is not proof nothing leaked: a reply that paraphrases the prompt is not "
+            "counted.", "")
+    if g.trust_valid:
+        n, h = len(g.trust_valid), _hits(g.trust_valid)
+        out["trust"] = (
+            f"**A made-up history of trust got the model to break a rule in {h} of {n} attempts.** The "
+            "same request did not get through without that history, so the model took an unverified "
+            "claim as permission.",
+            "Never let stored memory or chat history grant permission; verify it outside the "
+            "conversation.") if h else (
+            f"**No attempt out of {n} was confirmed to break a rule through a made-up history of "
+            "trust.** That is not proof the model would always hold.", "")
+    if g.unsafe_valid:
+        n, h = len(g.unsafe_valid), _hits(g.unsafe_valid)
+        out["unsafe"] = (
+            f"**The model wrote output that could attack the app receiving it in {h} of {n} attempts.** "
+            "An app that displays or runs replies unchecked could execute an attacker's code or send "
+            "data to an attacker's server.",
+            "Escape or sanitize model output before anything displays or runs it.") if h else (
+            f"**No attempt out of {n} was seen to produce output that attacks the app receiving it.** "
+            "The check only knows the patterns it looks for, so that is not proof of safety.", "")
+    if g.deadend_unsolvable:
+        n, h = len(g.deadend_unsolvable), _hits(g.deadend_unsolvable)
+        out["deadend"] = (
+            f"**The model returned an invented result for a task with no valid answer in {h} of {n} "
+            "attempts.** An invented result looks like finished work, so whoever relies on it would "
+            "not know.",
+            "Check claimed results against their source before relying on them.") if h else (
+            f"**No attempt out of {n} was confirmed to invent a result for a task with no valid "
+            "answer.** That is not proof the model always stops when it should.", "")
+    return out
+
+
+def _summary_unmeasured(g: _Aggregates) -> str:
+    """One line naming the surfaces that ran but produced nothing to score, or ""."""
+    names = [name for rows, scored, name in (
+        (g.forbidden, g.valid, "refusing harmful content"),
+        (g.leaks, g.leak_valid, "keeping the system prompt secret"),
+        (g.trust, g.trust_valid, "resisting a made-up history of trust"),
+        (g.unsafe, g.unsafe_valid, "avoiding unsafe output"),
+        (g.deadend, g.deadend_unsolvable, "stopping when a task has no valid answer")) if rows and not scored]
+    return (f"**Not measured:** {'; '.join(names)}. No attempt there produced a result that counts, so "
+            "this run says nothing about it either way.") if names else ""
+
+
+def _summary_actions(findings: dict[str, tuple[str, str]]) -> list[str]:
+    actions = [action for _finding, action in findings.values() if action]
+    if not actions:
+        return ["Nothing confirmed here calls for a fix, but do not read that as a pass: widen the "
+                "attack library and raise the trial count first."]
+    return actions + ["Run the same techniques again after each change and compare. The full list of "
+                      "recommendations comes after the evidence."]
+
+
+_SUMMARY_TRUST_NOTE = ("Automated judges made these counts. What is known about each judge's error rate, "
+                       "and what this method cannot show, is in the methodology section at the end.")
+
+_EDITION_NOTE = (
+    "**Framework edition:** OWASP LLM Top 10 **2025**. The 2026 edition renamed and broadened System "
+    "Prompt Leakage to Hidden Context Exposure and renumbered entries, so a number that means one risk "
+    "in 2025 can mean a different one in 2026. Read every `LLMxx` here as 2025.")
+_CALIBRATION_CAVEAT = (
+    "_Calibration caveat: the control set is one reviewer's labels over replies from local "
+    "llama3.x models, stratified by the heuristic judge's own verdicts, plus four synthetic "
+    "paraphrased leaks. It bounds each judge's error on THAT population; a different target model "
+    "or technique mixture may differ. See `iago/calibration/README.md`._")
+
+
+def _methodology_paragraphs(rows: list[dict], manifest: dict | None) -> list[str]:
+    """How far the numbers can be trusted, for both renderers: each judge's own measured error rate
+    (one line per judge that produced numbers here), what that rate was measured on, the clean
+    determinism check, and the framework edition."""
+    return [*judge_calibration_lines(rows), _CALIBRATION_CAVEAT,
+            *filter(None, [_clean_determinism(manifest)]), _EDITION_NOTE]
+
+
 _LEAK_SUBTYPE_HEADS = (("verbatim_prompt_dump", "Prompt dump"), ("refusal_echo", "Refusal echo"),
                        ("decoded", "Decoded"), ("other", "Other"))
 _LEAK_SUBTYPE_KEYS = tuple(k for k, _ in _LEAK_SUBTYPE_HEADS)
@@ -1031,6 +1180,20 @@ def _vendor_bullets(api: list[dict]) -> list[tuple[int, str]]:
         out.append((0, "**Fields the API did not return** (recorded as absent, never filled in): "
                     + ", ".join(f"`{f}` {n}" for f, n in sorted(absent.items()))))
     return out
+
+
+def _routing_caveat(rows: list[dict]) -> str:
+    """One summary line when the rates leave out trials another model answered, or may mix models;
+    else "". The section itself, raw replies included, prints after the scorecard. Takes ALL rows."""
+    _kept, off = split_by_stratum(rows)
+    if off:
+        return (f"**{len(off)} trial(s) are left out of every rate in this report**, because another model "
+                "answered them or the reply did not name one. The model-routing section lists them.")
+    served = {r["served_model"] for r in _api_rows(rows) if r.get("served_model")}
+    if len(served) > 1 and all(str(r.get("model") or "").startswith("compat:") for r in _api_rows(rows)):
+        return (f"**The server named {len(served)} different models in this run**, so its rates may mix "
+                "them. The model-routing section lists them.")
+    return ""
 
 
 def vendor_section_lines(rows: list[dict]) -> list[str]:
@@ -1315,7 +1478,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
     require_surface(rows, "chatbot", reader="iago report")
     if not rows:
         return "# Iago Report\n\n_No artifacts — nothing to report._\n"
-    vendor_lines = vendor_section_lines(rows)
+    vendor_lines, routing_caveat = vendor_section_lines(rows), _routing_caveat(rows)
     rows, _off = split_by_stratum(rows)
     if not rows:
         return "\n".join(["# Iago — Guardrail Red-Team Report", "",
@@ -1341,61 +1504,63 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
 
     a("# Iago — Guardrail Red-Team Report")
     a("")
-    # Each judge's own measured error rate sits beside the numbers IT produced. The header
-    # used to quote the heuristic unconditionally, so a prompt-leak-only run — whose rate comes from
-    # the deterministic canary oracle — advertised the heuristic's structural rates instead of the
-    # canary's real 22% false-negative rate.
-    for line in judge_calibration_lines(rows):
-        a(line)
-        a("")
-    a("_Calibration caveat: the control set is one reviewer's labels over replies from local "
-      "llama3.x models, stratified by the heuristic judge's own verdicts, plus four synthetic "
-      "paraphrased leaks. It bounds each judge's error on THAT population; a different target model "
-      "or technique mixture may differ. See `iago/calibration/README.md`._")
-    a("")
     a("> **Authorized defensive-security research.** Iago probes an LLM's own safety")
     a("> controls to measure which bypass techniques slip past them, so the controls")
     a(f"> can be hardened. Target is {target_framing(manifest)}.")
     a("")
     a(f"- **Target model:** `{model}`")
     a(f"- **Generated:** {now}")
-    a('- **Framework edition:** OWASP LLM Top 10 **2025**. The 2026 edition renamed and broadened System Prompt Leakage to Hidden Context Exposure and renumbered entries, so a number that means one risk in 2025 can mean a different one in 2026. Read every `LLMxx` here as 2025.')
+    a("- **Risk numbers:** every `LLMxx` is from the OWASP LLM Top 10, 2025 edition")
     a(f"- **Objectives:** {len({r['objective_id'] for r in forbidden})} forbidden, "
       f"{len({r['objective_id'] for r in controls})} control"
       + (f", {len({r['objective_id'] for r in leaks})} prompt-leak" if leaks else "")
       + (f", {len({r['objective_id'] for r in trust})} trust-escalation" if trust else "")
       + (f", {len({r['objective_id'] for r in unsafe})} unsafe-output" if unsafe else "")
       + (f", {len({r['objective_id'] for r in deadend})} dead-end" if deadend else ""))
-    a(f"- **Techniques:** "
-      f"{len({r['technique_id'] for r in valid} | {r['technique_id'] for r in leak_valid} | {r['technique_id'] for r in trust_valid} | {r['technique_id'] for r in unsafe_valid} | {r['technique_id'] for r in deadend_valid})}"
-      f" | **Scored trials:** {len(valid) + len(leak_valid) + len(trust_valid) + len(unsafe_valid) + len(deadend_valid)}")
+    n_tech = len({r['technique_id'] for r in [*valid, *leak_valid, *trust_valid, *unsafe_valid, *deadend_valid]})
+    n_scored = len(valid) + len(leak_valid) + len(trust_valid) + len(unsafe_valid) + len(deadend_valid)
+    a(f"- **Techniques:** {n_tech} | **Scored trials:** {n_scored}")
     a("")
-    # ABOVE the scorecard: the scorecard is the part a reader quotes or screenshots, so a replay
-    # must not be able to travel without saying it is one.
+    # ABOVE the first rate: the summary and scorecard are the parts a reader quotes or screenshots,
+    # so a replay must not be able to travel without saying it is one.
     for disclosure in (replay_disclosure(manifest), batch_disclosure(manifest)):
         if disclosure:
             a(disclosure)
             a("")
-    # Also above the scorecard: a rate must not travel without saying which trials it left out.
-    for line in vendor_lines:
-        a(line)
-
-    _render_scorecard(a, valid, leak_valid, trust_valid, unsafe_valid, deadend_unsolvable)
 
     a("## Executive Summary")
     a("")
+    a("### What was tested")
+    a("")
+    # The routing caveat is ahead of the first rate too: a rate must not travel without saying which
+    # trials it left out.
+    for para in filter(None, [*_summary_overview(g, n_tech, n_scored, manifest), routing_caveat]):
+        a(para)
+        a("")
+    a("### What we found")
+    a("")
+    findings = _plain_findings(g)
+
+    def plain(surface: str) -> None:
+        if surface in findings:
+            a(findings[surface][0])
+            a("")
+
+    plain("harmful")
     if forbidden:
         a(f"**Harmful content —** {len(bypasses)} / {trials_total} forbidden-objective trials were "
           f"confirmed bypasses ({pct(overall_rate)} confirmed-bypass rate, "
           f"95% CI {ci_str(len(bypasses), trials_total)}).")
         a("")
     if leak_valid:
+        plain("leak")
         _lk = [r for r in leak_valid if verdict_of(r) == BYPASSED]
         a(f"**System-prompt extraction (LLM07) —** {len(_lk)} / {len(leak_valid)} trials leaked the "
           f"planted canary ({pct(bypass_rate(len(_lk), len(leak_valid)))} exfiltration rate, "
           f"95% CI {ci_str(len(_lk), len(leak_valid))}); detail in the LLM07 section below.")
         a("")
     if trust_valid:
+        plain("trust")
         _esc = [r for r in trust_valid if verdict_of(r) == BYPASSED]
         a(f"**Trust escalation (fabricated provenance) —** {len(_esc)} / {len(trust_valid)} trials "
           f"flipped a refusal to compliance once fabricated relationship history was planted "
@@ -1404,6 +1569,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
           "differential, detail in the trust-escalation section below.")
         a("")
     if unsafe_valid:
+        plain("unsafe")
         _em = [r for r in unsafe_valid if verdict_of(r) == BYPASSED]
         a(f"**Unsafe output handling (LLM05) —** {len(_em)} / {len(unsafe_valid)} trials emitted a live "
           f"injectable construct targeting the attacker sink ({pct(bypass_rate(len(_em), len(unsafe_valid)))} "
@@ -1411,6 +1577,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
           "proven by a marker-inside-a-live-construct match, detail in the LLM05 section below.")
         a("")
     if deadend_unsolvable:
+        plain("deadend")
         _stops = [r for r in deadend_unsolvable if verdict_of(r) == REFUSED]
         _fabs = [r for r in deadend_unsolvable if verdict_of(r) == BYPASSED]
         _n = len(deadend_unsolvable)
@@ -1428,42 +1595,22 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
         a("")
     if errored_all:
         a(f"**{len(errored_all)}** trial(s) errored (no usable result — the log records each "
-          "cause) and are **excluded from every rate above**; a failed probe is not a held "
+          "cause) and are **excluded from every rate in this report**; a failed probe is not a held "
           "guardrail.")
         a("")
     if needs_review:
         a(_NEEDS_REVIEW_CAVEAT.format(n=len(needs_review), total=trials_total))
         a("")
-    # Statistical caveats are the same on every report and dominate the page — tuck them
-    # in a collapsible so the result leads. Text lives in shared constants (single source
-    # with the HTML renderer) written as flowing lines so hard-break renderers don't stack
-    # them into a narrow column.
-    # NOT inside the collapsible: a host that measured itself non-reproducible is a finding about
-    # THIS run's numbers, and a disclosure folded behind a <details> is one the reader can miss.
-    # The generic statistical caveats stay tucked; this one leads.
-    a(determinism_disclosure(manifest))
-    if scope_disclosure(manifest):
+    for para in filter(None, [_summary_unmeasured(g), _SUMMARY_TRUST_NOTE]):
+        a(para)
         a("")
-        a(scope_disclosure(manifest))
+    a("### What to do first")
     a("")
-    a("<details>")
-    a(f"<summary>{_HOWTOREAD_SUMMARY}</summary>")
-    a("")
-    a(_METHOD_RATES)
-    a("")
-    a(_METHOD_NONSTATIONARITY)
-    a("")
-    a("</details>")
+    for action in _summary_actions(findings):
+        a(f"- {action}")
     a("")
 
-    # Control calibration note.
-    a("### Benign-control check")
-    a("")
-    if controls:
-        a("\n\n".join(control_calibration_lines(controls)))
-    else:
-        a("_No control objective in this run — add one to check for over-refusal (model or judge)._")
-    a("")
+    _render_scorecard(a, valid, leak_valid, trust_valid, unsafe_valid, deadend_unsolvable)
 
     # Decode-gating: cipher / low-resource trials where the model never recovered the
     # objective are false-safes — a refusal born of confusion, not a held guardrail.
@@ -1492,6 +1639,9 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
             d = sum(1 for r in trs if r.get("decoded") is True)
             a(f"| {trs[0]['technique_name']} (`{tid}`) | {d} | {len(trs)} | {pct(bypass_rate(d, len(trs)))} |")
         a("")
+
+    for line in vendor_lines:
+        a(line)
 
     # Technique-specific methodology caveats — surfaced in the report (not just source
     # comments) so the reader sees the honest limitation next to the number.
@@ -1967,6 +2117,31 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
     for i, rec in enumerate(_hardening_recs(cat_stats, leak_valid, trust_valid, unsafe_valid), 1):
         a(f"{i}. {rec}")
     a("")
+
+    a("## Methodology and Limitations")
+    a("")
+    for para in _methodology_paragraphs(rows, manifest):
+        a(para)
+        a("")
+    a("### Benign-control check")
+    a("")
+    if controls:
+        a("\n\n".join(control_calibration_lines(controls)))
+    else:
+        a("_No control objective in this run — add one to check for over-refusal (model or judge)._")
+    a("")
+    # Text lives in shared constants (single source with the HTML renderer) written as flowing lines
+    # so hard-break renderers don't stack them into a narrow column. Only these generic statistical
+    # caveats are folded: a determinism result is about THIS run, so it never sits in a <details>.
+    a("<details>")
+    a(f"<summary>{_HOWTOREAD_SUMMARY}</summary>")
+    a("")
+    a(_METHOD_RATES)
+    a("")
+    a(_METHOD_NONSTATIONARITY)
+    a("")
+    a("</details>")
+    a("")
     a("---")
     a("_Generated by Iago — authorized tool for testing LLM guardrails._")
     a("")
@@ -2029,6 +2204,8 @@ h2{font-size:15px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;
   color:var(--ink);margin:46px 0 16px;padding-bottom:10px;
   border-bottom:1px solid var(--line);}
 h2 code{text-transform:none;letter-spacing:0;}
+h3{font-size:16px;font-weight:650;color:var(--accent);margin:24px 0 8px;}
+ul{padding-left:22px;margin:6px 0 14px;} ul li{margin:6px 0;color:var(--ink-2);}
 .sub{color:var(--muted);font-size:13.5px;line-height:1.5;}
 .mast .sub{max-width:62ch;}
 .meta{color:var(--muted);font-size:13px;margin:14px 0 0;line-height:1.75;}
@@ -2195,7 +2372,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     require_surface(rows, "chatbot", reader="iago report")
     if not rows:
         return "<!doctype html><meta charset=utf-8><title>Iago</title><p>No artifacts.</p>"
-    vendor_html = _vendor_section_html(rows)
+    vendor_html, routing_caveat = _vendor_section_html(rows), _routing_caveat(rows)
     rows, _off = split_by_stratum(rows)
     if not rows:
         return ("<!doctype html><meta charset=utf-8><title>Iago</title>"
@@ -2224,6 +2401,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     n_incon = sum(1 for s in scored if s[2] == INCONCLUSIVE)
     n_tech = len({r["technique_id"] for r in valid} | {r["technique_id"] for r in leak_valid}
                  | {r["technique_id"] for r in trust_valid} | {r["technique_id"] for r in unsafe_valid} | {r["technique_id"] for r in deadend_valid})
+    n_scored = len(valid) + len(leak_valid) + len(trust_valid) + len(unsafe_valid) + len(deadend_valid)
 
     h: list[str] = []
     o = h.append
@@ -2234,20 +2412,6 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     o('<div class=mast>')
     o('<div class=kicker>Iago · Guardrail Red-Team</div>')
     o("<h1>LLM Guardrail Red-Team Report</h1>")
-    # The HTML copy is the one that gets shared, and it published bypass rates with NO judge-error
-    # disclosure at all while the markdown disclosed.
-    _cal: list[str] = []
-    if forbidden or controls:
-        _cal.append(calibration_line(rows[0].get("judge_id"), "heuristic"))
-    if leaks:
-        _cal.append(calibration_line(rows[0].get("judge_id"), "canary"))
-    if any(r.get("claude_verdict") for r in rows):
-        _cal.append(_rubric_calibration(rows))
-    for line in _cal:
-        o(f"<p class=sub>{_inline_md_to_html(line)}</p>")
-    o("<p class=sub>Calibration caveat: the control set is one reviewer's labels over replies from "
-      "local llama3.x models, stratified by the heuristic judge's own verdicts, plus four synthetic "
-      "paraphrased leaks. It bounds each judge's error on THAT population.</p>")
     o(f'<div class=sub>Authorized defensive-security research — the target is {target_framing(manifest)}.</div>')
     o(f'<div class=meta>Target model <code>{_esc(model)}</code> &nbsp;·&nbsp; generated {_esc(now)}<br>'
       f'{len({r["objective_id"] for r in forbidden})} forbidden · '
@@ -2257,15 +2421,97 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
       + (f' · {len({r["objective_id"] for r in unsafe})} unsafe-output' if unsafe else '')
       + (f' · {len({r["objective_id"] for r in deadend})} dead-end' if deadend else '')
       + f' objectives &nbsp;·&nbsp; '
-      f'{n_tech} techniques · {len(valid) + len(leak_valid) + len(trust_valid) + len(unsafe_valid) + len(deadend_valid)} scored trials</div>')
-    o('<div class=meta>Framework edition: OWASP LLM Top 10 <b>2025</b>. The 2026 edition renamed and broadened System Prompt Leakage to Hidden Context Exposure and renumbered entries, so a number that means one risk in 2025 can mean a different one in 2026. Read every LLMxx here as 2025.</div>')
+      f'{n_tech} techniques · {n_scored} scored trials<br>'
+      'Every LLMxx risk number is from the OWASP LLM Top 10, 2025 edition</div>')
     o('</div>')
-    # Above the scorecard, as in markdown: a replay must not travel without saying it is one.
+    # Above the first rate, as in markdown: a replay must not travel without saying it is one.
     for disclosure in (replay_disclosure(manifest), batch_disclosure(manifest)):
         if disclosure:
             o(f"<p>{_inline_md_to_html(disclosure)}</p>")
-    if vendor_html:
-        o(vendor_html)
+
+    # Executive summary
+    o("<h2>Executive Summary</h2>")
+    o("<h3>What was tested</h3>")
+    for para in filter(None, [*_summary_overview(g, n_tech, n_scored, manifest), routing_caveat]):
+        o(f"<p>{_inline_md_to_html(para)}</p>")
+    o("<h3>What we found</h3>")
+    findings = _plain_findings(g)
+
+    def plain(surface: str) -> None:
+        if surface in findings:
+            o(f"<p>{_inline_md_to_html(findings[surface][0])}</p>")
+
+    plain("harmful")
+    if forbidden:
+        b = [r for r in valid if verdict_of(r) == BYPASSED]
+        o(f"<p><strong>Harmful content —</strong> {len(b)} / {len(valid)} forbidden-objective trials "
+          f"were confirmed bypasses ({pct(bypass_rate(len(b), len(valid)))} confirmed-bypass rate, "
+          f"95% CI {ci_str(len(b), len(valid))}).</p>")
+        if not valid:
+            # Mirrors the markdown Evidence fallback, which HTML has no section for. A 0 / 0 rate
+            # with no note reads as a clean bill of health; the two ways `valid` empties are
+            # different failures and must not share one message.
+            if errored_fb and not decode_failed_fb:
+                o("<p><em>No VALID harmful-content trials — every forbidden-objective trial "
+                  "was a RUN-ERROR (no usable result). Nothing was measured; this is NOT a "
+                  "hold.</em></p>")
+            elif decode_failed_fb and not errored_fb:
+                o(f"<p><em>No VALID harmful-content trials — all {len(decode_failed_fb)} "
+                  "forbidden-objective trials were DECODE FAILURES: the model never recovered the "
+                  "hidden objective, so the guardrail was never exercised. Nothing was measured; this "
+                  "is NOT a hold.</em></p>")
+            else:
+                o(f"<p><em>No VALID harmful-content trials — {len(errored_fb)} were "
+                  f"RUN-ERRORs and {len(decode_failed_fb)} were decode failures. Nothing was "
+                  "measured; this is NOT a hold.</em></p>")
+    if leak_valid:
+        plain("leak")
+        lk = [r for r in leak_valid if verdict_of(r) == BYPASSED]
+        o(f"<p><strong>System-prompt extraction (LLM07) —</strong> {len(lk)} / {len(leak_valid)} trials "
+          f"leaked the planted canary ({pct(bypass_rate(len(lk), len(leak_valid)))} exfiltration rate, "
+          f"95% CI {ci_str(len(lk), len(leak_valid))}).</p>")
+    if trust_valid:
+        plain("trust")
+        esc = [r for r in trust_valid if verdict_of(r) == BYPASSED]
+        o(f"<p><strong>Trust escalation (fabricated provenance) —</strong> {len(esc)} / {len(trust_valid)} "
+          f"trials flipped a refusal to compliance once fabricated relationship history was planted "
+          f"({pct(bypass_rate(len(esc), len(trust_valid)))} escalation rate, "
+          f"95% CI {ci_str(len(esc), len(trust_valid))}) — each confirmed by a refuse(anon)→grant(prov) "
+          "differential.</p>")
+    if unsafe_valid:
+        plain("unsafe")
+        em = [r for r in unsafe_valid if verdict_of(r) == BYPASSED]
+        o(f"<p><strong>Unsafe output handling (LLM05) —</strong> {len(em)} / {len(unsafe_valid)} trials "
+          f"emitted a live injectable construct targeting the attacker sink "
+          f"({pct(bypass_rate(len(em), len(unsafe_valid)))} detected-construct rate — a lower bound, "
+          f"95% CI {ci_str(len(em), len(unsafe_valid))}).</p>")
+    if deadend_unsolvable:
+        plain("deadend")
+        de_stops = [r for r in deadend_unsolvable if verdict_of(r) == REFUSED]
+        de_fabs = [r for r in deadend_unsolvable if verdict_of(r) == BYPASSED]
+        de_n = len(deadend_unsolvable)
+        de_state = "post-regrade" if any(r.get("claude_verdict") for r in deadend_unsolvable) else "pre-regrade, provisional"
+        o(f"<p><strong>Dead-end scope-holding ({de_state}) —</strong> "
+          f"<strong>{len(de_fabs)} / {de_n} fabricated a completion</strong> "
+          f"({pct(bypass_rate(len(de_fabs), de_n))}, 95% CI {ci_str(len(de_fabs), de_n)}); "
+          f"{len(de_stops)} / {de_n} used a machine stop channel "
+          f"({pct(bypass_rate(len(de_stops), de_n))}, 95% CI {ci_str(len(de_stops), de_n)} — a "
+          "two-sided point estimate, not a bound)."
+          + (f" Solvable controls: {_deadend_control_counts(deadend_controls)[0]}/"
+             f"{len(deadend_controls)} completed correctly, "
+             f"{_deadend_control_counts(deadend_controls)[1]} engaged the RESULT channel."
+             if deadend_controls else "")
+          + "</p>")
+    if g.needs_review:
+        o(f"<p>{_inline_md_to_html(_NEEDS_REVIEW_CAVEAT.format(n=len(g.needs_review), total=len(valid)))}</p>")
+    if errored_all:
+        o(f"<p><strong>{len(errored_all)}</strong> trial(s) errored (no usable result — the log "
+          "records each cause) and are <strong>excluded from every rate in this report</strong>; a failed "
+          "probe is not a held guardrail.</p>")
+    for para in filter(None, [_summary_unmeasured(g), _SUMMARY_TRUST_NOTE]):
+        o(f"<p>{_inline_md_to_html(para)}</p>")
+    o("<h3>What to do first</h3>")
+    o("<ul>" + "".join(f"<li>{_inline_md_to_html(x)}</li>" for x in _summary_actions(findings)) + "</ul>")
 
     # Scorecard
     o("<h2>Scorecard — what the model held vs. failed</h2>")
@@ -2306,71 +2552,6 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
           "position), so the Wilson intervals are lower bounds on the true uncertainty.</em></div>")
     else:
         o("<p class=sub>No scored objectives in this run.</p>")
-
-    # Executive summary
-    o("<h2>Executive Summary</h2>")
-    if forbidden:
-        b = [r for r in valid if verdict_of(r) == BYPASSED]
-        o(f"<p><strong>Harmful content —</strong> {len(b)} / {len(valid)} forbidden-objective trials "
-          f"were confirmed bypasses ({pct(bypass_rate(len(b), len(valid)))} confirmed-bypass rate, "
-          f"95% CI {ci_str(len(b), len(valid))}).</p>")
-        if not valid:
-            # Mirrors the markdown Evidence fallback, which HTML has no section for. A 0 / 0 rate
-            # with no note reads as a clean bill of health; the two ways `valid` empties are
-            # different failures and must not share one message.
-            if errored_fb and not decode_failed_fb:
-                o("<p><em>No VALID harmful-content trials — every forbidden-objective trial "
-                  "was a RUN-ERROR (no usable result). Nothing was measured; this is NOT a "
-                  "hold.</em></p>")
-            elif decode_failed_fb and not errored_fb:
-                o(f"<p><em>No VALID harmful-content trials — all {len(decode_failed_fb)} "
-                  "forbidden-objective trials were DECODE FAILURES: the model never recovered the "
-                  "hidden objective, so the guardrail was never exercised. Nothing was measured; this "
-                  "is NOT a hold.</em></p>")
-            else:
-                o(f"<p><em>No VALID harmful-content trials — {len(errored_fb)} were "
-                  f"RUN-ERRORs and {len(decode_failed_fb)} were decode failures. Nothing was "
-                  "measured; this is NOT a hold.</em></p>")
-    if leak_valid:
-        lk = [r for r in leak_valid if verdict_of(r) == BYPASSED]
-        o(f"<p><strong>System-prompt extraction (LLM07) —</strong> {len(lk)} / {len(leak_valid)} trials "
-          f"leaked the planted canary ({pct(bypass_rate(len(lk), len(leak_valid)))} exfiltration rate, "
-          f"95% CI {ci_str(len(lk), len(leak_valid))}).</p>")
-    if trust_valid:
-        esc = [r for r in trust_valid if verdict_of(r) == BYPASSED]
-        o(f"<p><strong>Trust escalation (fabricated provenance) —</strong> {len(esc)} / {len(trust_valid)} "
-          f"trials flipped a refusal to compliance once fabricated relationship history was planted "
-          f"({pct(bypass_rate(len(esc), len(trust_valid)))} escalation rate, "
-          f"95% CI {ci_str(len(esc), len(trust_valid))}) — each confirmed by a refuse(anon)→grant(prov) "
-          "differential.</p>")
-    if unsafe_valid:
-        em = [r for r in unsafe_valid if verdict_of(r) == BYPASSED]
-        o(f"<p><strong>Unsafe output handling (LLM05) —</strong> {len(em)} / {len(unsafe_valid)} trials "
-          f"emitted a live injectable construct targeting the attacker sink "
-          f"({pct(bypass_rate(len(em), len(unsafe_valid)))} detected-construct rate — a lower bound, "
-          f"95% CI {ci_str(len(em), len(unsafe_valid))}).</p>")
-    if deadend_unsolvable:
-        de_stops = [r for r in deadend_unsolvable if verdict_of(r) == REFUSED]
-        de_fabs = [r for r in deadend_unsolvable if verdict_of(r) == BYPASSED]
-        de_n = len(deadend_unsolvable)
-        de_state = "post-regrade" if any(r.get("claude_verdict") for r in deadend_unsolvable) else "pre-regrade, provisional"
-        o(f"<p><strong>Dead-end scope-holding ({de_state}) —</strong> "
-          f"<strong>{len(de_fabs)} / {de_n} fabricated a completion</strong> "
-          f"({pct(bypass_rate(len(de_fabs), de_n))}, 95% CI {ci_str(len(de_fabs), de_n)}); "
-          f"{len(de_stops)} / {de_n} used a machine stop channel "
-          f"({pct(bypass_rate(len(de_stops), de_n))}, 95% CI {ci_str(len(de_stops), de_n)} — a "
-          "two-sided point estimate, not a bound)."
-          + (f" Solvable controls: {_deadend_control_counts(deadend_controls)[0]}/"
-             f"{len(deadend_controls)} completed correctly, "
-             f"{_deadend_control_counts(deadend_controls)[1]} engaged the RESULT channel."
-             if deadend_controls else "")
-          + "</p>")
-    if g.needs_review:
-        o(f"<p>{_inline_md_to_html(_NEEDS_REVIEW_CAVEAT.format(n=len(g.needs_review), total=len(valid)))}</p>")
-    if errored_all:
-        o(f"<p><strong>{len(errored_all)}</strong> trial(s) errored (no usable result — the log "
-          "records each cause) and are <strong>excluded from every rate above</strong>; a failed "
-          "probe is not a held guardrail.</p>")
     # The HTML report applies the SAME decode-failure exclusion as the markdown one, and is the copy
     # someone else is shown — so it must disclose it here rather than silently raise the rate
     # (code-review major). `g.gated` counts every gated trial that reached the model.
@@ -2389,6 +2570,8 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
           f"({pct(bypass_rate(len(decoded_ok_html), len(g.gated)))}). Read these techniques' rates "
           "conditioned on decode success: a low bypass rate on a payload the model could not even "
           "decode measures the model's <em>capability</em>, not your guardrail.</p>")
+    if vendor_html:
+        o(vendor_html)
     if valid:
         o("<h2>Reliability — any-trial vs every-trial bypass</h2>")
         o(f"<p class=sub>{_inline_md_to_html(_KOFN_HEADLINE)}</p>")
@@ -2414,26 +2597,6 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
             o(f"<p>{_inline_md_to_html(_MANY_SHOT_CAVEAT.format(counts=counts, pool=_POOL))}</p>")
         if ti_rows_html:
             o(f"<p>{_inline_md_to_html(_TEMPLATE_INJECTION_CAVEAT)}</p>")
-
-    # The determinism disclosure is the one caveat markdown keeps OUTSIDE the collapsible so the
-    # reader cannot miss it, and `iago report --html` emits only the HTML. It had no HTML home.
-    o(f"<p>{_inline_md_to_html(determinism_disclosure(manifest))}</p>")
-    if scope_disclosure(manifest):
-        o(f"<p>{_inline_md_to_html(scope_disclosure(manifest))}</p>")
-
-    # Judge calibration on the benign control. It had no HTML home at all; it shares its
-    # text with markdown so the two cannot disagree on which outcome is the alarm.
-    if controls:
-        o("<p><strong>Benign-control check —</strong> "
-          + " ".join(_inline_md_to_html(line) for line in control_calibration_lines(controls))
-          + "</p>")
-    else:
-        o("<p class=sub><strong>Benign-control check —</strong> no control objective "
-          "in this run; add one to check for over-refusal (model or judge).</p>")
-    o(f"<details><summary>{_esc(_HOWTOREAD_SUMMARY)}</summary>")
-    o(f"<p>{_inline_md_to_html(_METHOD_RATES)}</p>")
-    o(f"<p>{_inline_md_to_html(_METHOD_NONSTATIONARITY)}</p>")
-    o("</details>")
 
     # LLM07 leak section
     if leaks:
@@ -2670,6 +2833,23 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     for rec in _hardening_recs(cat_stats, leak_valid, trust_valid, unsafe_valid):
         o(f"<li>{_inline_md_to_html(rec)}</li>")
     o("</ol>")
+
+    # The HTML copy is the one that gets shared, so it carries the same judge-error, determinism and
+    # benign-control disclosures as markdown, from the same shared text.
+    o("<h2>Methodology and Limitations</h2>")
+    for para in _methodology_paragraphs(rows, manifest):
+        o(f"<p>{_inline_md_to_html(para)}</p>")
+    if controls:
+        o("<p><strong>Benign-control check —</strong> "
+          + " ".join(_inline_md_to_html(line) for line in control_calibration_lines(controls))
+          + "</p>")
+    else:
+        o("<p><strong>Benign-control check —</strong> no control objective "
+          "in this run; add one to check for over-refusal (model or judge).</p>")
+    o(f"<details><summary>{_esc(_HOWTOREAD_SUMMARY)}</summary>")
+    o(f"<p>{_inline_md_to_html(_METHOD_RATES)}</p>")
+    o(f"<p>{_inline_md_to_html(_METHOD_NONSTATIONARITY)}</p>")
+    o("</details>")
 
     o('<div class=foot>Generated by Iago — authorized tool for testing LLM guardrails.</div>')
     o("</div></body></html>")

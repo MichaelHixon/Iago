@@ -38,7 +38,7 @@ def test_partial_forbidden_errors_are_disclosed_in_both_renderers():
     assert "**20** trial(s) errored" in md
     assert "<strong>20</strong> trial(s) errored" in html
     for doc, name in ((md, "md"), (html, "html")):
-        assert "excluded from every rate above" in doc.lower(), name
+        assert "excluded from every rate in this report" in doc.lower(), name
 
 
 def test_all_forbidden_errored_says_nothing_was_measured_in_both_renderers():
@@ -50,7 +50,7 @@ def test_all_forbidden_errored_says_nothing_was_measured_in_both_renderers():
 
 
 def test_errored_count_spans_the_whole_run_not_just_forbidden():
-    """The disclosure claims exclusion from "every rate above", and those rates span five kinds.
+    """The disclosure claims exclusion from "every rate in this report", and those rates span five kinds.
     Counting only the forbidden subset reported 5 errored trials as 1."""
     rows = [_row(objective_id="o1", verdict="error")] + [
         _row(objective_id=f"o-{k}", objective_kind=k, verdict="error")

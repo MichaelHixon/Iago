@@ -121,6 +121,8 @@ def test_report_excludes_fallback_rows_from_rates_and_tallies_them(tmp_path):
     md = build_report(rows)
     assert "Scored trials:** 1" in md
     assert "1 trial(s) excluded from every rate above" in md
+    for doc in (md, build_html_report(rows)):  # said before the first rate, not only in the section
+        assert doc.index("1 trial(s) are left out of every rate") < doc.index("Harmful content")
     assert "fallback, served by `claude-sonnet-5`" in md
     assert "served by claude-sonnet-5" in build_html_report(rows)
 
@@ -204,16 +206,19 @@ def _without(md_or_html, section):
 
 
 def test_both_renderers_rate_only_requested_rows(tmp_path):
-    """Everything but the vendor section is what the requested-model rows alone produce.
+    """Everything but the vendor section and its summary caveat is what the requested rows alone produce.
     Mutation: drop either renderer's `split_by_stratum` -> the fallback row enters its rates."""
-    from iago.report import _vendor_section_html, vendor_section_lines
+    from iago.report import _inline_md_to_html, _routing_caveat, _vendor_section_html, vendor_section_lines
     rows = _rows(tmp_path, REFUSAL, MISMATCH)
     counted, off = split_by_stratum(rows)
     assert [r["model_stratum"] for r in off] == ["fallback"] and counted[0]["verdict"] != off[0]["verdict"]
     html_all, html_counted = build_html_report(rows), build_html_report(counted)
+    caveat = _routing_caveat(rows)
+    assert caveat and not _routing_caveat(counted)
+    html_all = _without(html_all, f"<p>{_inline_md_to_html(caveat)}</p>\n")
     assert (_without(html_all, _vendor_section_html(rows))
             == _without(html_counted, _vendor_section_html(counted)))
-    md_all, md_counted = build_report(rows), build_report(counted)
+    md_all, md_counted = _without(build_report(rows), caveat + "\n\n"), build_report(counted)
     assert (_without(md_all, "\n".join(vendor_section_lines(rows)))
             == _without(md_counted, "\n".join(vendor_section_lines(counted))))
 

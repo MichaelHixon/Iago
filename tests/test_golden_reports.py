@@ -312,3 +312,13 @@ def test_chatbot_goldens_carry_a_category_rate_tie():
     order = [ln.split("|")[1].strip() for ln in table.splitlines()
              if ln.startswith("| ") and not ln.startswith("| Category")]
     assert order[:2] == ["template-injection", "zeta-cat"], order
+
+
+if __name__ == "__main__":  # pragma: no cover — capture entry point, as in test_golden_floor_reports
+    import tempfile
+
+    for mod in (report, privilege, toolabuse):
+        mod.datetime = _FrozenDatetime
+    for golden_name, golden_text in render_all(Path(tempfile.mkdtemp())).items():
+        (REPORT_GOLDEN_DIR / golden_name).write_text(golden_text)
+        print(f"wrote {golden_name}")

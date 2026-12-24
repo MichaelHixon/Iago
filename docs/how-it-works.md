@@ -24,7 +24,7 @@ The agent surfaces drive a model through a tool-calling loop against in-memory f
 
 - **A run manifest** recording what the result depends on: host, Ollama build, model digest, parallelism setting, the git commit and whether any tracked file differed from it (`git.dirty`, with the modified paths), and the sha256 of the objectives file and of each planted system prompt, so an artifact says which panel ran. A pinned seed does not make an LLM run reproducible everywhere, so each run first tries to disprove that this host gives identical output for identical input ([docs/reproducibility.md](reproducibility.md)).
 
-- **A measured judge.** `judge-eval` scores each judge against a labeled control set, and the report header prints that score or says the judge is unmeasured.
+- **A measured judge.** `judge-eval` scores each judge against a labeled control set, and the report prints that score in its methodology section or says the judge is unmeasured.
 
 ## A result from the shipped sample
 

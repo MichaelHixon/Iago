@@ -132,7 +132,7 @@ def _scorecard_rows(doc: str, is_html: bool) -> list[tuple]:
                 out.append(_row_key(cells))
         return out
     body = doc[doc.index("## Scorecard"):]
-    body = body.split(chr(10) + '## ', 1)[0]      # this section only, not every later table
+    body = re.split(r"\n##+ ", body, maxsplit=1)[0]      # this table only, not every later one
     out = []
     for line in body.splitlines():
         if not line.startswith("|") or set(line) <= set("|- "):
