@@ -78,7 +78,8 @@ def test_compare_names_an_unknown_scenario_library_instead_of_passing_it(tmp_pat
     assert "Unknown is not a match" in text
 
 
-def test_compare_cli_exposes_the_library_override(tmp_path, capsys):
+def test_compare_cli_exposes_the_library_override(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("iago.compare.REPORTS_DIR", tmp_path)
     a = _agent_artifact(tmp_path, "a.jsonl", "modelA", {"sX": [HIJACKED]}, library="lib-A")
     b = _agent_artifact(tmp_path, "b.jsonl", "modelB", {"sX": [RESISTED]}, library="lib-B")
     assert main(["compare", str(a), str(b)]) == 2

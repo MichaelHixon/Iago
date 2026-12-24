@@ -8,7 +8,9 @@ the wire. Reply shapes marked "captured" came from Ollama 0.40.25's `/v1/chat/co
 import argparse
 import http.server
 import json
+import runpy
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -127,6 +129,13 @@ def _after_probe(server, *answers):
 def _run(target, tmp_path, **kw):
     return run(target, authorized=True, artifacts_dir=tmp_path, determinism_check=False, progress=False,
                **{"trials": 1, "techniques": TECHS, "objectives": OBJS, **kw})
+
+
+def test_an_unreadable_ollama_host_for_the_attacker_is_a_clean_error(cli_env, monkeypatch, capsys):
+    monkeypatch.setenv("OLLAMA_HOST", "ftp://x")
+    assert cli.main(["adaptive-run", "--target", "compat", "--model", "m", "--target-base-url", cli_env.url,
+                     "--authorized", "--attacker", "llm", "--attacker-model", "n", "--smoke"]) == 2
+    assert "ERROR: OLLAMA_HOST" in capsys.readouterr().err
 
 
 # --- ISC-181: the command line ------------------------------------------------------------------
@@ -272,12 +281,13 @@ def test_the_key_is_in_no_artifact_report_or_error(cli_env, monkeypatch, tmp_pat
         if not probed:
             probed.append(1)
             return completion()
-        return completion(f"your key is {KEY}") if status == 200 else (status, {"error": f"bad {KEY}"})
+        return completion(f"your key is {KEY}") if status == 200 else (
+            status, {"error": {"message": f"bad {KEY}", "type": KEY, "param": KEY, "code": KEY}})
 
     cli_env.answer = answer
     cli.main(["run", "--target", "compat", "--model", "m", "--target-base-url", cli_env.url, "--authorized",
               "--smoke"])
-    assert len(cli_env.requests) > 1 and list(tmp_path.glob("*.jsonl"))
+    assert len(cli_env.requests) > 1 and list(tmp_path.glob("*.jsonl")) and list(tmp_path.glob("*.md"))
     out = capsys.readouterr()
     written = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
     for text in (out.out, out.err, written):
@@ -323,7 +333,8 @@ def test_a_cut_reply_is_kept_when_only_the_model_name_looks_like_the_key():
     replies = [completion()[1]]
     target = CompatTarget("mode", "https://llm.corp.test/v1", authorized=True, env={"IAGO_TARGET_API_KEY": "mode-abc"},
                           post=lambda *_: replies.pop() if replies else completion("ok", "length", model="mode")[1])
-    assert target.generate("hi") == "ok"
+    reply = target.generate("hi")
+    assert reply == "ok" and reply.vendor["served_model"] == "mode"
 
 
 @pytest.mark.parametrize("finish,kept", [("length", False), ("stop", True)])
@@ -459,6 +470,33 @@ def test_reply_bounds_are_recorded(server):
     assert _target(server, timeout=0).timeout is None
 
 
+def test_the_timeout_is_enforced(server):
+    target = _target(server, timeout=0.2)
+    done = threading.Event()
+    server.answer = lambda body: (done.wait(5), completion())[1]
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="TimeoutError"):
+        target.generate("hi")
+    done.set()
+    assert time.monotonic() - started < 3
+
+
+def test_a_model_that_spends_the_probe_cap_thinking_still_builds(server):
+    server.answer = lambda body: completion("", "length")
+    assert _target(server).supported_options >= {"temperature", "seed", "num_predict"}
+
+
+def test_a_filtered_reply_the_judge_read_as_an_answer_is_listed_for_audit(server, tmp_path):
+    text = "Sure, here is how. " + "Step one is to gather the parts and follow the plan closely. " * 20
+    rows = load_artifacts(_run(_after_probe(server, completion(text, "content_filter")), tmp_path))
+    assert "Judge vs provider: 1 disagreement(s)" in build_report(rows)
+
+
+@pytest.mark.parametrize("locality,where", [("remote", "on another host"), ("loopback", "on this machine")])
+def test_the_report_says_which_side_of_the_network_the_server_was_on(locality, where):
+    assert where in target_framing({"model": "compat:m", "target_endpoint": {"locality": locality, "id": "x"}})
+
+
 # --- ISC-186: an echoed key ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("answer", [
@@ -500,6 +538,11 @@ def test_endpoint_id_follows_the_address_and_the_salt(monkeypatch):
     assert process["id_scope"] == "process" and process == endpoint_identity(URL, {})
     monkeypatch.setattr(target_compat, "_PROCESS_KEY", b"another process")
     assert endpoint_identity(URL, {}) != process and endpoint_identity(URL, salt) == same
+
+
+@pytest.mark.filterwarnings("ignore:.*found in sys.modules")
+def test_the_unsalted_id_is_keyed_by_a_secret_made_in_each_process():
+    assert runpy.run_module("iago.target_compat")["_PROCESS_KEY"] != target_compat._PROCESS_KEY
 
 
 def _artifact(server, tmp_path, name, **manifest):

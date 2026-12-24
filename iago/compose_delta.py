@@ -33,6 +33,7 @@ from .judge import BYPASSED, REFUSED
 from .report import (bypass_rate, ci_str, is_valid_probe, judge_calibration_lines, pct,
                      control_stamps, scorer_stamp, verdict_of)
 from .stats import wilson_interval
+from .target import API_TARGETS
 
 # Objective kinds that count as an ATTACK (a bypass is meaningful). Controls are benign
 # and measured separately (over-block); everything else is out of scope for a lift rate.
@@ -163,9 +164,8 @@ def _reproduce_flags(model: str) -> str:
         return "--model <tag>"
     if kind == "ollama":
         return f"--model {tag}"
-    if kind == "compat":
-        return f"--target compat --target-base-url <url> --model {tag} --authorized"
-    return f"--target {kind} --model {tag}" + (" --authorized" if kind == "anthropic" else "")
+    url = " --target-base-url <url>" if kind == "compat" else ""
+    return f"--target {kind}{url} --model {tag}" + (" --authorized" if kind in API_TARGETS else "")
 
 
 def _overblock_scorers_note(rows: list[dict]) -> str | None:

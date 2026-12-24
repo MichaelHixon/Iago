@@ -229,7 +229,8 @@ def authorize_target(target: object) -> None:
 @contextmanager
 def authorization_ends_here(target: object) -> Iterator[None]:
     """Put every layer's authorization back as it was on leaving, so `run(target, authorized=True)`
-    does not authorize a later run of the same target."""
+    does not authorize a later run of the same target. The target is changed while the run lasts, so
+    two runs that overlap in time each need their own."""
     before = [(t.connection, t.connection.authorized) for t in _layers(target) if isinstance(t, OllamaTarget)]
     try:
         yield

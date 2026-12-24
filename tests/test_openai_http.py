@@ -10,6 +10,7 @@ import random
 import socket
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,13 @@ def test_the_judge_and_the_target_use_this_one_client():
     openers = [p.name for p in IAGO.glob("*.py")
                if "urllib.request" in p.read_text() or "build_opener" in p.read_text()]
     assert openers == ["openai_http.py"]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_neither_opener_follows_a_redirect(scheme):
+    redirects = [h for h in openai_http._OPENERS[scheme].handlers
+                 if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert [type(h) for h in redirects] == [openai_http._NoRedirect]
 
 
 def test_an_http_error_carries_its_status_and_parsed_error(serve):

@@ -187,6 +187,9 @@ class CompatTarget(Target):
         """Text safe to write in a row: nothing that holds the key, and no name of the server."""
         if self._key and has_key(text, self._key, cut=True):
             return "details withheld, they contained the API key"
+        return self._without_host(text)
+
+    def _without_host(self, text: str) -> str:
         host = urllib.parse.urlsplit(self.base_url).hostname or ""
         return text if is_this_machine(host) else re.sub(re.escape(host), "<target host>", text, flags=re.I)
 
@@ -225,7 +228,7 @@ class CompatTarget(Target):
             raise RuntimeError(f"target endpoint returned an empty reply (finish_reason "
                                f"{finish if finish in _FINISH_REASONS else 'missing or not a standard one'})")
         out = (TruncatedVendorReply if finish == "length" and own_cap else VendorReply)(text)
-        finish, served = (v and self._scrub(v) for v in (finish, served))
+        finish, served = (v and self._without_host(v) for v in (finish, served))  # the key was looked for above
         out.vendor = self._vendor("refusal" if refusal else finish, None, served,
                                   [n for n, src in (("finish_reason", choice), ("model", reply)) if n not in src])
         return out

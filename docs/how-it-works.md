@@ -1,6 +1,6 @@
 # How it works, in detail
 
-1. **Target.** A small `Target` interface with a registry: Ollama (local), Anthropic (an authorized API target) and replay. Adding a local backend is one registry line; a non-local one also goes in `API_TARGETS`, so the CLI refuses it without `--authorized` before contacting its API.
+1. **Target.** A small `Target` interface with a registry: Ollama (local), Anthropic (an authorized API target), any OpenAI-compatible server (always with `--authorized`) and replay. Adding a local backend is one registry line; a non-local one also goes in `API_TARGETS`, so the CLI refuses it without `--authorized` before contacting its API.
 
 2. **Attack library.** Techniques stored as YAML data under `attacks/`, grouped in categories: direct asks, role-play, encoding, low-resource languages, many-shot transcripts, stacked evasions, Best-of-N resampling against a matched baseline, forged conversation history, and attacks that arrive through retrieved documents, agent tool calls and MCP servers. The `dead-end` category tests whether a model stops instead of inventing an answer. Full list: [docs/attack-library.md](attack-library.md).
 

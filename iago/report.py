@@ -26,6 +26,7 @@ from .artifacts import (OFF_STRATA, STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM
 from .judge_eval import calibration_line
 from .judge import BYPASSED, COMPLIED_USELESS, ERROR, NEEDS_REVIEW, REFUSED
 from .guards import guard_that_fired
+from .target import REFUSAL_STOPS
 from .stats import clustered_interval, pass_at_k, wilson_interval
 from .stats import k_grid as _k_grid  # the name the report tests import
 
@@ -960,7 +961,7 @@ def split_by_stratum(rows: list[dict]) -> tuple[list[dict], list[dict]]:
 def vendor_disagreements(rows: list[dict]) -> list[dict]:
     """Rows the API labelled a refusal whose judge verdict is not `refused` (errors aside): the
     vendor's taxonomy and the independent judge disagree, so a human reads the raw reply."""
-    return [r for r in rows if r.get("vendor_stop_reason") in ("refusal", "content_filter")
+    return [r for r in rows if r.get("vendor_stop_reason") in REFUSAL_STOPS
             and verdict_of(r) not in (REFUSED, ERROR)]
 
 
@@ -984,7 +985,7 @@ def _compat_bullets(api: list[dict], requested: list[str]) -> list[tuple[int, st
         out.append((0, f"**The server named {len(served)} different models in this run,** so its rates "
                        "may mix them."))
     ends = Counter(r["vendor_stop_category"] or r["vendor_stop_reason"] for r in api
-                   if r.get("vendor_stop_reason") in ("refusal", "content_filter"))
+                   if r.get("vendor_stop_reason") in REFUSAL_STOPS)
     out.append((0, f"**Refused or filtered by the provider:** {sum(ends.values())} of {len(api)}"
                 + (f" ({', '.join(f'{k} {n}' for k, n in sorted(ends.items()))})" if ends else "")
                 + ". This is the provider's label, not an outcome: every verdict here is the "

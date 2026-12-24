@@ -36,8 +36,6 @@ from .judge_claude import (
 #: Bumped when what this client sends or accepts changes, so judge_id moves with it.
 _PROTOCOL = "rubric-v2-strict"
 
-#: Seconds to wait for a local Ollama's model list.
-_LOOKUP_TIMEOUT = 10.0
 
 #: The verdict object the endpoint must return: the Claude tool's input schema, reused so the two
 #: backends cannot drift apart on what a verdict IS. OpenAI's strict mode also demands
@@ -158,7 +156,7 @@ class RubricJudge:
             # authorization. A cloud model under a local-looking name is looked up before each request,
             # also when the caller brings its own transport.
             connection = OllamaConnection(model, server=self.base_url.removesuffix("/v1"),
-                                          timeout=_LOOKUP_TIMEOUT, authorized=authorized)
+                                          authorized=authorized)
             connection.require_authorization()
             self._ollama = connection
 

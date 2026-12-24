@@ -14,7 +14,7 @@ Iago is a command-line tool that tries those words on a model you own. It runs a
 
 ## Only test what you own
 
-Point Iago at a model running on your own machine, or at one you have explicit permission to test. It won't contact a hosted service such as Claude's API unless you pass `--authorized`, which is your statement that you have that permission. An Ollama server counts as yours only when it runs on this machine: if `OLLAMA_HOST` points somewhere else, or the model is one Ollama serves from its cloud, you need `--authorized` for that too.
+Point Iago at a model running on your own machine, or at one you have explicit permission to test. It won't attack a hosted model such as Claude unless you pass `--authorized`, which is your statement that you have that permission. An Ollama server counts as yours only when it runs on this machine: if `OLLAMA_HOST` points somewhere else, or the model is one Ollama serves from its cloud, you need `--authorized` for that too.
 
 ## Try it in a minute
 

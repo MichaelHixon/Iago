@@ -50,7 +50,6 @@ class Endpoint(NamedTuple):
     """One parsed server address. `url` is rebuilt from the parsed parts, never copied from the
     input, so whatever the parts say is what gets dialed."""
     url: str
-    host: str
     is_local: bool
     #: The address as it may be published: the parts the operator typed, minus credentials, path and
     #: query. Meaningful only when `is_local`.
@@ -90,7 +89,6 @@ def parse_endpoint(value: str | None) -> Endpoint:
     path = parts.path.strip("/")
     return Endpoint(
         url=f"{scheme}://{shown}:{port or default}" + (f"/{path}" if path else ""),
-        host=host,
         is_local=is_this_machine(host),
         display=(f"{scheme}://" if sep else "") + shown + (f":{port}" if port else ""),
     )

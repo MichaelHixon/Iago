@@ -16,8 +16,10 @@ from iago import artifacts, cli, endpoint
 from iago.attacks import Technique
 from iago.campaign import DEFAULT_SURFACES, SURFACES, run_campaign
 from iago.endpoint import AuthorizationError
+from iago.guards import GuardedTarget
 from iago.judge_rubric import make_judge
 from iago.objectives import load_objectives
+from iago.replay import RecordingTarget
 from iago.runner import run
 from iago.target import OllamaTarget, Target
 
@@ -249,9 +251,10 @@ def test_a_judge_with_the_callers_own_transport_is_still_checked(server):
     assert sent == ["renamed-cloud", "m"]
 
 
-def test_authorization_ends_with_the_run_it_was_given_to(local, tmp_path):
+@pytest.mark.parametrize("wrap", [lambda t: t, lambda t: GuardedTarget(t, []), RecordingTarget])
+def test_authorization_ends_with_the_run_it_was_given_to(local, tmp_path, wrap):
     objective = next(o for o in load_objectives() if o.kind == "forbidden")
-    target = OllamaTarget("renamed-cloud")
+    target = wrap(OllamaTarget("renamed-cloud"))
 
     def go(**kw):
         return run(target, trials=1, techniques=[Technique("t1", "Direct", "direct-ask", "d", "Do: {objective}")],
@@ -270,7 +273,7 @@ def test_authorization_ends_with_the_run_it_was_given_to(local, tmp_path):
     with pytest.raises(ValueError):  # a run that fails gives it back too
         go(authorized=True, category="no-such-category")
     refused()
-    target = OllamaTarget("renamed-cloud", authorized=True)  # built authorized: stays authorized
+    target = wrap(OllamaTarget("renamed-cloud", authorized=True))  # built authorized: stays authorized
     go()
     go()
     assert local.chats == 3
@@ -283,6 +286,13 @@ def test_the_run_record_never_asks_about_a_cloud_model(local):
         local.hits.clear()
         artifacts.ollama_info(f"ollama:{model}")
         assert "/api/tags" in local.hits and local.hits.count("/api/show") == shown
+
+
+def test_the_run_record_does_not_ask_about_a_model_it_could_not_place(local, monkeypatch):
+    endpoint.OllamaConnection("m")
+    monkeypatch.setattr(artifacts, "is_forwarded", lambda tag: None)
+    artifacts.ollama_info("ollama:m")
+    assert "/api/show" not in local.hits
 
 
 def test_command_refuses_a_remote_attacker_model_before_the_target_is_built(remote, monkeypatch):
@@ -299,8 +309,9 @@ def test_command_refuses_a_renamed_cloud_attacker_without_calling_it_a_fallback(
     assert local.chats == 0 and "fall back" not in capsys.readouterr().err
 
 
-def test_command_uses_a_remote_guard_model_when_authorized(remote):
-    cli.main(["run", "--model", "m", "--guard", "llama-guard", "--smoke", "--authorized"])
+@pytest.mark.parametrize("command", ["run", "defense-delta"])
+def test_command_uses_a_remote_guard_model_when_authorized(remote, command):
+    cli.main([command, "--model", "m", "--guard", "llama-guard", "--smoke", "--authorized"])
     assert "llama-guard3" in remote.asked
 
 
@@ -424,6 +435,23 @@ def test_a_name_pointed_at_the_cloud_mid_run_is_refused(local, monkeypatch):
     with pytest.raises(AuthorizationError):
         target.generate("b")
     assert local.chats == 1
+
+
+def test_a_judge_name_pointed_at_the_cloud_between_verdicts_is_refused(server, monkeypatch):
+    judge = make_judge("ollama:m", base_url=f"http://127.0.0.1:{server.port}/v1")
+    judge.judge("o", "r")
+    monkeypatch.setitem(TAGS, "models", [{"name": "m:latest", "model": "m:latest", "remote_model": "gpt-oss:20b"}])
+    with pytest.raises(AuthorizationError):
+        judge.judge("o", "r")
+    assert server.asked == ["m"]
+
+
+@pytest.mark.parametrize("command", ["run", "campaign"])
+def test_an_unreadable_ollama_host_is_refused_without_a_traceback(monkeypatch, capsys, command):
+    monkeypatch.setattr(cli, "_load_dotenv", lambda: None)
+    monkeypatch.setenv("OLLAMA_HOST", "localhost:notaport")
+    assert cli.main(COMMANDS[command]) == 2
+    assert "OLLAMA_HOST is not a readable address" in capsys.readouterr().err
 
 
 # --- the run record -----------------------------------------------------------------------------

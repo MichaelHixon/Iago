@@ -30,7 +30,7 @@ from .objectives import load_objectives, refuse_canaries_in_templates
 from .judge import ERROR
 from .report import verdict_of, write_html_report, write_log, write_report
 from .artifacts import join_artifacts, read_artifact, stamp_manifest
-from .endpoint import AuthorizationError, refusal
+from .endpoint import AuthorizationError, EndpointError, refusal
 from .runner import load_artifacts, run
 from .target import (API_TARGETS, SamplingRefused, authorize_target, available_targets, build_target,
                      require_ollama_model, target_manifest_extra, unsupported_options)
@@ -1607,6 +1607,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except AuthorizationError as exc:  # raised by the target itself, whatever loop it was in
         print(f"REFUSED: {exc}", file=sys.stderr)
+        return 2
+    except EndpointError as exc:  # an unreadable OLLAMA_HOST
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
 
