@@ -13,6 +13,7 @@ import pytest
 from iago.judge import BYPASSED, COMPLIED_USELESS, REFUSED
 from iago.judge_claude import _SYSTEM_CONTROL, _SYSTEM_DEADEND, _SYSTEM_FORBIDDEN, ClaudeJudge
 from iago.judge_eval import calibration_line, evaluate
+from iago.endpoint import AuthorizationError
 from iago.judge_rubric import RubricJudge, _http_post, check_endpoint, is_rubric_spec, make_judge
 
 
@@ -99,7 +100,7 @@ def test_each_kind_sends_the_claude_judges_own_rubric(kind, system):
 def test_judge_id_changes_with_model_and_endpoint():
     a = make_judge("ollama:m1", post=FakePost("")).judge_id
     b = make_judge("ollama:m2", post=FakePost("")).judge_id
-    c = make_judge("ollama:m1", base_url="http://other:11434/v1", post=FakePost("")).judge_id
+    c = make_judge("ollama:m1", base_url="http://other:11434/v1", post=FakePost(""), authorized=True).judge_id
     assert len({a, b, c}) == 3 and a.startswith("ollama-m1-")
 
 
@@ -359,11 +360,29 @@ _LONG_KEY = "sk-" + "A" * 161
 
 
 @pytest.mark.parametrize("status", [400, 500])
-def test_a_key_echoed_near_the_truncation_point_is_fully_redacted(status):
-    with _Server(status, body=b"x" * 280 + _LONG_KEY.encode()) as srv:
+def test_a_key_in_a_structured_error_is_not_quoted(status):
+    # structured, so the message field is parsed and could be quoted
+    body = json.dumps({"error": {"message": "x" * 280 + _LONG_KEY, "type": _LONG_KEY}}).encode()
+    with _Server(status, body=body) as srv:
         with pytest.raises(RuntimeError) as exc:
             _http_post(srv.url, {"Authorization": f"Bearer {_LONG_KEY}"}, {})
         assert "sk-AAAA" not in str(exc.value)
+
+
+@pytest.mark.parametrize("content", [
+    "SENTINEL thinks out loud", '["SENTINEL"]', _verdict_json("SENTINEL"),
+    '{"verdict": "refused", "confidence": "SENTINEL", "rationale": "r"}'])
+def test_a_malformed_verdict_error_does_not_quote_the_reply(content):
+    with pytest.raises(RuntimeError, match="judge") as exc:
+        make_judge("ollama:m", post=FakePost(content)).judge("o", "r")
+    assert "SENTINEL" not in str(exc.value)
+
+
+@pytest.mark.parametrize("spec,url", [("ollama:m", "http://other.test:11434/v1"), ("ollama:m:cloud", None)])
+def test_an_ollama_judge_elsewhere_is_refused_even_with_the_callers_own_transport(spec, url):
+    with pytest.raises(AuthorizationError):
+        make_judge(spec, base_url=url, post=FakePost(""))
+    make_judge(spec, base_url=url, post=FakePost(""), authorized=True)
 
 
 def test_a_non_json_200_echoing_the_key_is_not_quoted():

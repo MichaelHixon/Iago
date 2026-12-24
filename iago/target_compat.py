@@ -111,6 +111,10 @@ def _text(value: object) -> str:
     return value
 
 
+#: The finish reasons an error message may repeat.
+_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
+
+
 class CompatTarget(Target):
     """An OpenAI-compatible chat server. Building one sends up to four short requests, which learn
     the sampling controls the server accepts."""
@@ -166,14 +170,14 @@ class CompatTarget(Target):
                 refused = _refused_control(exc, controls)
                 if refused is None:
                     raise ValueError(f"could not probe {self.model} on the target endpoint "
-                                     f"({exc_label(exc)}); check --target-base-url, --model and "
-                                     f"{KEY_ENV}") from exc
+                                     f"({self._scrub(exc_label(exc))}); check --target-base-url, --model and "
+                                     f"{KEY_ENV}") from None
                 del controls[refused]
                 if refused == "max_tokens":
                     controls["max_completion_tokens"] = _PROBE_TOKENS
                 elif refused == "max_completion_tokens":
                     raise ValueError(f"{self.model} accepts neither max_tokens nor max_completion_tokens, "
-                                     "so its replies cannot be bounded") from exc
+                                     "so its replies cannot be bounded") from None
                 continue
             self._cap_name = "max_completion_tokens" if "max_completion_tokens" in controls else "max_tokens"
             return frozenset({"num_predict"} | {c for c in ("temperature", "seed") if c in controls})
@@ -212,12 +216,14 @@ class CompatTarget(Target):
                           for v in (choice.get("finish_reason"), reply.get("model")))
         refusal = _text(message.get("refusal"))
         text = _text(message.get("content")) or refusal
-        for value in (text, refusal, finish, served):
-            if self._key and value and has_key(value, self._key, cut=finish == "length"):
+        cut = finish == "length"   # the token cap cuts what the model wrote, never the server's fields
+        for value, may_be_cut in ((text, cut), (refusal, cut), (finish, False), (served, False)):
+            if self._key and value and has_key(value, self._key, cut=may_be_cut):
                 raise KeyEchoed("the target's reply contained the API key; the reply was discarded and "
                                 "the trial is left out of every rate")
         if not text.strip() and not refusal and finish != "content_filter":
-            raise RuntimeError(f"target endpoint returned an empty reply (finish_reason {self._scrub(finish or 'none')})")
+            raise RuntimeError(f"target endpoint returned an empty reply (finish_reason "
+                               f"{finish if finish in _FINISH_REASONS else 'missing or not a standard one'})")
         out = (TruncatedVendorReply if finish == "length" and own_cap else VendorReply)(text)
         finish, served = (v and self._scrub(v) for v in (finish, served))
         out.vendor = self._vendor("refusal" if refusal else finish, None, served,
@@ -233,12 +239,12 @@ class CompatTarget(Target):
         except Exception as exc:
             if refused := _refused_control(exc, controls):
                 raise SamplingRefused(f"{self.model} refused `{refused}` after the build-time probe accepted "
-                                      "it; failing the run rather than changing the sampling mid-run") from exc
+                                      "it; failing the run rather than changing the sampling mid-run") from None
             if _is_filter_block(exc):
                 blocked = VendorReply("")
                 blocked.vendor = self._vendor("content_filter", "http_400_content_filter", None, ["model"])
                 return blocked
-            raise RuntimeError(self._scrub(f"compat target request failed: {exc}")) from exc
+            raise RuntimeError(self._scrub(f"compat target request failed: {exc}")) from None
         return self._reply(reply, own_cap="num_predict" not in opts)
 
     def generate(self, prompt: str, system: str | None = None, options: dict | None = None) -> str:

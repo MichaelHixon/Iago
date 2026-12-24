@@ -4,6 +4,7 @@ A stdlib server on this machine answers; nothing here needs a network, a model o
 """
 
 import http.server
+import importlib.util
 import json
 import random
 import socket
@@ -195,7 +196,11 @@ def test_plain_http_ignores_an_ambient_proxy(serve, monkeypatch, name):
     for var in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv(name, proxy.removesuffix("/v1/chat/completions"))
-    http_post(url, AUTH, {})
+    # urllib reads the environment when an opener is built, which is at import: load a fresh copy
+    spec = importlib.util.spec_from_file_location("fresh_openai_http", openai_http.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    fresh.http_post(url, AUTH, {})
     assert len(seen) == 1 and through_proxy == []
 
 

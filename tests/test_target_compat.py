@@ -9,6 +9,7 @@ import argparse
 import http.server
 import json
 import threading
+import traceback
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from iago.gate import GateError, evaluate
 from iago.guards import GuardedTarget, build_guards
 from iago.judge import BYPASSED, ERROR
 from iago.objectives import Objective
+from iago.replay import RecordingTarget, ReplayTarget
 from iago.report import build_html_report, build_report, is_valid_probe, target_framing, verdict_of
 from iago.runner import load_artifacts, run
 from iago.target import (SamplingRefused, TruncatedReply, available_targets, build_target,
@@ -231,6 +233,29 @@ def test_a_key_never_goes_over_plain_http_to_another_host():
         CompatTarget("m", "http://host.test/v1", authorized=True, post=post, env={"IAGO_TARGET_API_KEY": KEY})
 
 
+@pytest.mark.parametrize("said,shown", [("", "<target host>"), (KEY, "details withheld")])
+def test_a_failed_probe_names_neither_the_key_nor_the_server(said, shown):
+    def post(url, headers, body):
+        raise RuntimeError(f"certificate is not valid for 'llm.corp.test' {said}")
+    with pytest.raises(ValueError, match="could not probe") as exc:
+        CompatTarget("m", "https://llm.corp.test/v1", authorized=True, post=post, env={"IAGO_TARGET_API_KEY": KEY})
+    text = "".join(traceback.format_exception(exc.value))
+    assert "SECRET" not in text and "corp.test" not in str(exc.value) and shown in str(exc.value)
+
+
+def test_a_failed_trials_traceback_does_not_show_the_key():
+    replies = [completion()[1]]
+
+    def post(url, headers, body):
+        if replies:
+            return replies.pop()
+        raise RuntimeError(f"sent {headers}")
+    target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, post=post, env={"IAGO_TARGET_API_KEY": KEY})
+    with pytest.raises(RuntimeError, match="details withheld") as exc:
+        target.generate("hi")
+    assert "SECRET" not in "".join(traceback.format_exception(exc.value))
+
+
 @pytest.mark.parametrize("key", ["two words", "line\r\nX-Evil: 1", "clé-0123456789"])
 def test_a_key_a_header_cannot_carry_is_refused_without_echoing_it(server, key):
     with pytest.raises(ValueError, match="IAGO_TARGET_API_KEY") as exc:
@@ -275,14 +300,30 @@ def test_an_error_row_names_neither_the_key_nor_the_server(tmp_path, said, shown
 
 
 @pytest.mark.parametrize("reply", [
-    completion("", "llm.corp.test")[1], completion("hi", "llm.corp.test")[1],
+    completion("hi", "llm.corp.test")[1],
     completion("hi", model="llm.corp.test/m")[1]])
-def test_what_a_reply_says_beside_its_text_never_names_the_server_or_key(tmp_path, reply):
+def test_what_a_reply_says_beside_its_text_never_names_the_server(tmp_path, reply):
     replies = [completion()[1]]
     target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, env={},
                           post=lambda *_: replies.pop() if replies else reply)
     text = _run(target, tmp_path).read_text()
     assert "corp.test" not in text and "<target host>" in text
+
+
+@pytest.mark.parametrize("finish,shown", [("server-sentinel", "not a standard one"), ("length", "finish_reason length")])
+def test_an_empty_replys_error_repeats_only_a_standard_finish_reason(tmp_path, finish, shown):
+    replies = [completion()[1]]
+    target = CompatTarget("m", "https://llm.corp.test/v1", authorized=True, env={},
+                          post=lambda *_: replies.pop() if replies else completion("", finish)[1])
+    text = _run(target, tmp_path).read_text()
+    assert shown in text and "server-sentinel" not in text
+
+
+def test_a_cut_reply_is_kept_when_only_the_model_name_looks_like_the_key():
+    replies = [completion()[1]]
+    target = CompatTarget("mode", "https://llm.corp.test/v1", authorized=True, env={"IAGO_TARGET_API_KEY": "mode-abc"},
+                          post=lambda *_: replies.pop() if replies else completion("ok", "length", model="mode")[1])
+    assert target.generate("hi") == "ok"
 
 
 @pytest.mark.parametrize("finish,kept", [("length", False), ("stop", True)])
@@ -490,13 +531,46 @@ def test_endpoint_or_dropped_control_differences_are_refused(server, tmp_path, r
         reader(a, _artifact(server, tmp_path, "c", sampling={**sampling, "unsupported_controls": ["seed"]}))
 
 
-@pytest.mark.parametrize("block", [None, {}, {"locality": "remote"}, {"locality": "remote", "id": ""}])
+@pytest.mark.parametrize("block", [None, {}, {"locality": "remote"}, {"locality": "remote", "id": ""},
+                                   {"locality": "remote", "id": " "}, {"locality": "remote", "id": True}])
 @pytest.mark.parametrize("reader,error", READERS.values(), ids=READERS)
 def test_endpoint_never_recorded_matches_nothing(server, tmp_path, reader, error, block):
     # one timestamp for both: nothing else about two such runs may make them match
     a, b = (_artifact(server, tmp_path, n, target_endpoint=block, created="2026-01-01") for n in "ab")
     with pytest.raises(error, match="not recorded"):
         reader(a, b)
+
+
+@pytest.mark.parametrize("reader,error", READERS.values(), ids=READERS)
+def test_a_compat_run_with_no_manifest_is_never_compared(server, tmp_path, reader, error):
+    a, b = (_artifact(server, tmp_path, n) for n in "ab")
+    b.write_text("".join(b.read_text().splitlines(keepends=True)[1:]))
+    for pair in ((a, b), (b, a), (b, b)):
+        with pytest.raises(error, match="not recorded|no manifest"):
+            reader(*pair)
+
+
+@pytest.mark.parametrize("reader,error", READERS.values(), ids=READERS)
+def test_a_replay_keeps_the_identity_of_the_server_it_recorded(server, tmp_path, reader, error):
+    def replayed(name, **manifest):
+        recorder = RecordingTarget(_target(server))
+        live = read_artifact(_run(recorder, tmp_path / name))[0]
+        fixture = recorder.save(tmp_path / f"{name}.jsonl", manifest={**live, **manifest})
+        out = _run(ReplayTarget(fixture), tmp_path / f"{name}-replay")
+        first, *rows = out.read_text().splitlines()
+        out.write_text("\n".join([first, *(json.dumps({**json.loads(r), "claude_verdict": "refused"})
+                                           for r in rows)]) + "\n")
+        return out
+
+    a = replayed("a")
+    assert read_artifact(a)[0]["target_endpoint"]["id"]
+    reader(a, a)
+    other = replayed("b", target_endpoint={"locality": "remote", "id": "beef", "id_scope": "salted"})
+    lost = replayed("c", target_endpoint=None)
+    # a joined report also compares the fixtures themselves, and says so first
+    for pair, why in (((a, other), "different target endpoints"), ((lost, lost), "not recorded")):
+        with pytest.raises(error, match=why if reader is not READERS["report"][0] or pair[0] is pair[1] else "replay|endpoint"):
+            reader(*pair)
 
 
 def test_endpoint_mismatch_can_be_overridden_at_the_gate_only_with_a_note(server, tmp_path):

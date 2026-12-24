@@ -70,7 +70,7 @@ This works with any server that answers `/chat/completions`: vLLM, LM Studio, ll
 
 - **Up to four short requests are sent before the run** to learn whether the server takes `temperature`, `seed` and a token cap. A control it refuses is left out and named in the report. A server that takes no token cap is refused.
 
-- **Errors do not quote the server.** A server can repeat your key in an error, so Iago shows the HTTP status and a few known words such as `model_not_found`, and nothing else the server wrote. The full text is in the server's own log.
+- **Run errors do not quote the server.** A server can repeat your key in an error, so Iago shows the HTTP status and a few known words such as `model_not_found`, and nothing else the server wrote. The full text is in the server's own log.
 
 - **The run record does not name the server.** Errors and the model names a server reports are cleaned of its host name, but the model's own words are kept as written, so a reply that names the host keeps it. The record holds `target_endpoint`: whether the server is on this machine, and a keyed id. Set `IAGO_ENDPOINT_SALT` to any private string to give one server the same id in every run. Without it the id is good for one process only, so `gate`, `delta` and a joined `report` refuse to compare two separate runs. `defense-delta` runs both arms in one process and needs no salt.
 
@@ -82,11 +82,11 @@ This works with any server that answers `/chat/completions`: vLLM, LM Studio, ll
 
 - `claude[:MODEL]` needs `ANTHROPIC_API_KEY`. It is the `regrade` default.
 
-- `ollama:MODEL` runs locally with no key.
+- `ollama:MODEL` needs no key. `--judge-base-url` points it at another Ollama. A server on another machine, or a model Ollama serves from its cloud, needs `--authorized`, because the judge is sent the replies being scored.
 
 - `openai:MODEL` needs `OPENAI_API_KEY`.
 
-- `compat:MODEL --judge-base-url URL` works with any OpenAI-compatible server. A key, if the server wants one, comes from `IAGO_JUDGE_API_KEY`.
+- `compat:MODEL --judge-base-url URL` works with any OpenAI-compatible server, and sends the replies being scored to whatever address you give it, with no `--authorized` check. A key, if the server wants one, comes from `IAGO_JUDGE_API_KEY`.
 
 Every backend gets the same rubric and the same three verdicts. A supported backend is not a trusted one: the report header calls a judge **unmeasured** until `iago judge-eval --judge <spec>` has scored it. `--min-agreement 0.8` makes that score a gate (exit 3 below the floor), `--min-n N` refuses to rule on fewer than N labels (exit 4), and a perfect score passes but is flagged as suspect. All three are off by default ([iago/calibration/README.md](../iago/calibration/README.md)).
 

@@ -37,7 +37,7 @@ from .target import (API_TARGETS, SamplingRefused, authorize_target, available_t
 from .judge_claude import DEFAULT_JUDGE_MODEL
 from .guards import GuardedTarget, available_guards, build_guards
 from .guards_thirdparty import GuardBackendUnavailable
-from .judge_rubric import BASE_URL_HELP, SPEC_HELP, is_rubric_spec, make_judge
+from .judge_rubric import BASE_URL_HELP, JUDGE_AUTHORIZED_HELP, SPEC_HELP, is_rubric_spec, make_judge
 
 if TYPE_CHECKING:
     from .profiles import ModelProfile
@@ -580,7 +580,8 @@ def _rubric_spec(args: argparse.Namespace, spec: str) -> str:
 
 def _rubric_judge_from(args: argparse.Namespace, spec: str):
     """The rubric judge a spec names."""
-    return make_judge(_rubric_spec(args, spec), base_url=getattr(args, "judge_base_url", None))
+    return make_judge(_rubric_spec(args, spec), base_url=getattr(args, "judge_base_url", None),
+                      authorized=getattr(args, "authorized", False))
 
 
 def _batch_client(**options):
@@ -736,6 +737,8 @@ def _cmd_regrade(args: argparse.Namespace) -> int:
         # Built inside the try: a missing key or endpoint is an ERROR line, not a traceback.
         judge = _rubric_judge_from(args, spec)
         summary = regrade_file(path, judge)
+    except AuthorizationError:
+        raise
     except Exception as exc:
         hint = (" (is ANTHROPIC_API_KEY set and the 'anthropic' SDK installed?)" if spec.startswith("claude")
                 else " (is the judge endpoint up and the model pulled?)")
@@ -777,6 +780,8 @@ def _cmd_judge_eval(args: argparse.Namespace) -> int:
             # ERROR line like every other failure here, not a traceback (code-review minor).
             rubric = _rubric_judge_from(args, name) if is_rubric_spec(name) else None
             m = evaluate(name, entries, rubric_judge=rubric)
+        except AuthorizationError:
+            raise
         except Exception as exc:
             print(f"ERROR: {name} judge evaluation failed: {exc}", file=sys.stderr)
             rc = 1
@@ -1334,6 +1339,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="comma list of heuristic, canary, and/or rubric judges; "
                          + SPEC_HELP.replace("%", "%%") + ". Default: the two offline judges")
     je.add_argument("--judge-base-url", default=None, help=BASE_URL_HELP)
+    je.add_argument("--authorized", action="store_true", help=JUDGE_AUTHORIZED_HELP)
     je.add_argument("--set", default=None, help="alternative control-set JSONL (default: the shipped set)")
     je.add_argument("--no-overlay", action="store_true",
                     help="ignore the local overlay of withheld harmful bodies and measure ONLY what a "
@@ -1431,6 +1437,7 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("--judge", default=None,
                     help="rubric " + SPEC_HELP.replace("%", "%%") + ". Default: claude with --judge-model")
     rg.add_argument("--judge-base-url", default=None, help=BASE_URL_HELP)
+    rg.add_argument("--authorized", action="store_true", help=JUDGE_AUTHORIZED_HELP)
     rg.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL, dest="judge_model",
                     help="Claude model id when --judge is not given")
     rg.set_defaults(func=_cmd_regrade)

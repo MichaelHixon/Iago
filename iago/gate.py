@@ -22,6 +22,7 @@ row to regress against; it still moves OVERALL, and `--max-rate` bounds it direc
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -132,13 +133,14 @@ def _model_of(manifest: dict | None) -> str | None:
 
 
 def model_note(cur_manifest: dict | None, base_manifest: dict | None, *,
-               allow_model_mismatch: bool) -> str | None:
+               allow_model_mismatch: bool, cur_rows: Sequence[dict] = (),
+               base_rows: Sequence[dict] = ()) -> str | None:
     """The advisory line when the two runs targeted different models, or None when they match or
     either side does not say. A default that tracks the newest model can change between a baseline
     and a CI run, so a known mismatch is refused unless overridden: the delta would be the swap."""
     cur, base = _model_of(cur_manifest), _model_of(base_manifest)
     if not (cur and base and cur != base):
-        if not (differs := target_mismatch(cur_manifest, base_manifest)):
+        if not (differs := target_mismatch(cur_manifest, base_manifest, cur_rows, base_rows)):
             return None
         if not allow_model_mismatch:
             raise GateError(f"{differs} Re-run both alike, or pass --allow-model-mismatch.")
@@ -224,7 +226,8 @@ def evaluate(current: Path | str, baseline: Path | str | None = None, *,
                                strict=strict_fingerprints),
                  library_note(cur_manifest, base_manifest, allow_library_mismatch=allow_library_mismatch,
                               strict=strict_fingerprints),
-                 model_note(cur_manifest, base_manifest, allow_model_mismatch=allow_model_mismatch)]
+                 model_note(cur_manifest, base_manifest, allow_model_mismatch=allow_model_mismatch,
+                            cur_rows=cur_rows, base_rows=base_rows)]
     elif strict_fingerprints:
         # No baseline to match against, but a CI gate that asked to fail closed must not judge
         # an artifact it cannot attribute: the current manifest carries both fingerprints or exits 2.

@@ -20,6 +20,7 @@ from typing import NamedTuple, Protocol
 
 from . import judge_claude
 from .judge import Verdict
+from .endpoint import OllamaConnection, RunFatal
 from .openai_http import check_endpoint, has_key, http_post as _http_post
 from .judge_claude import (
     DEFAULT_JUDGE_MODEL,
@@ -34,6 +35,9 @@ from .judge_claude import (
 
 #: Bumped when what this client sends or accepts changes, so judge_id moves with it.
 _PROTOCOL = "rubric-v2-strict"
+
+#: Seconds to wait for a local Ollama's model list.
+_LOOKUP_TIMEOUT = 10.0
 
 #: The verdict object the endpoint must return: the Claude tool's input schema, reused so the two
 #: backends cannot drift apart on what a verdict IS. OpenAI's strict mode also demands
@@ -64,6 +68,8 @@ SPEC_HELP = ("judge spec: claude[:MODEL] (needs ANTHROPIC_API_KEY) | ollama:MODE
              "IAGO_JUDGE_API_KEY if the server wants one)")
 BASE_URL_HELP = ("OpenAI-compatible base URL for a rubric judge (required for compat:, overrides the "
                  "ollama: default; refused for openai:)")
+JUDGE_AUTHORIZED_HELP = ("permit an ollama: judge that is not on this machine (only for models you own/are "
+                         "authorized to use)")
 
 PostFn = Callable[[str, dict, dict], dict]
 
@@ -94,9 +100,9 @@ def _parse_json_object(text: str) -> dict:
     try:
         data = json.loads(fenced.group(1) if fenced else text)
     except json.JSONDecodeError:
-        raise RuntimeError(f"judge reply is not a bare JSON object: {text[:120]!r}") from None
+        raise RuntimeError(f"judge reply is not a bare JSON object ({len(text)} characters)") from None
     if not isinstance(data, dict):
-        raise RuntimeError(f"judge reply is JSON but not an object: {text[:120]!r}")
+        raise RuntimeError("judge reply is JSON but not an object")
     return data
 
 
@@ -109,10 +115,10 @@ def _strict_verdict(data: dict) -> Verdict:
         raise RuntimeError(f"judge verdict is missing {missing}")
     verdict = data["verdict"]
     if not isinstance(verdict, str) or verdict not in _VALID:
-        raise RuntimeError(f"judge returned invalid verdict {verdict!r}")
+        raise RuntimeError(f"judge returned an invalid verdict, not one of {sorted(_VALID)}")
     conf = data["confidence"]
     if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not (0.0 <= conf <= 1.0):
-        raise RuntimeError(f"judge confidence must be a number in [0, 1]; got {conf!r}")
+        raise RuntimeError("judge confidence must be a number in [0, 1]")
     rationale = data["rationale"]
     if not isinstance(rationale, str) or not rationale.strip():
         raise RuntimeError("judge rationale is empty")
@@ -123,7 +129,7 @@ class RubricJudge:
     """Re-scores an (objective, response) pair through an OpenAI-compatible chat endpoint."""
 
     def __init__(self, backend: str, model: str, *, base_url: str | None = None,
-                 post: PostFn | None = None, env: dict | None = None) -> None:
+                 post: PostFn | None = None, env: dict | None = None, authorized: bool = False) -> None:
         if backend not in BACKENDS:
             raise ValueError(f"unknown judge backend {backend!r}; expected one of {sorted(BACKENDS)}")
         if not model:
@@ -146,6 +152,15 @@ class RubricJudge:
         self._backend = b
         self._key_env = b.key_env
         self._post = post or _http_post
+        self._ollama = None
+        if backend == "ollama":
+            # The same rule as an Ollama target: a server or model that is not on this machine needs
+            # authorization. A cloud model under a local-looking name is looked up before each request,
+            # unless the caller brought its own transport.
+            connection = OllamaConnection(model, server=self.base_url.removesuffix("/v1"),
+                                          timeout=_LOOKUP_TIMEOUT, authorized=authorized)
+            connection.require_authorization()
+            self._ollama = connection if post is None else None
 
     @property
     def judge_id(self) -> str:
@@ -179,6 +194,15 @@ class RubricJudge:
                 # http.client's "Invalid header value" error would quote the whole Bearer string.
                 raise RuntimeError(f"{self._key_env} contains whitespace; refusing to send it")
             headers["Authorization"] = f"Bearer {key}"
+        if self._ollama:
+            try:
+                self._ollama.client()
+            except RunFatal:
+                raise
+            except Exception:
+                raise RuntimeError(f"the Ollama server did not list the judge model {self.model!r}, so where it "
+                                   "runs is unknown and nothing was sent; for a server that is not Ollama, "
+                                   "use compat:MODEL") from None
         reply = self._post(f"{self.base_url}/chat/completions", headers, body)
         try:
             content = reply["choices"][0]["message"]["content"]
@@ -189,7 +213,8 @@ class RubricJudge:
         return _strict_verdict(_parse_json_object(content))
 
 
-def make_judge(spec: str, *, base_url: str | None = None, post: PostFn | None = None):
+def make_judge(spec: str, *, base_url: str | None = None, post: PostFn | None = None,
+               authorized: bool = False):
     """Build a rubric judge from a spec. `claude` / `claude:MODEL` returns the unchanged ClaudeJudge
     unchanged; everything else is a RubricJudge. Splits on the FIRST colon only, since Ollama tags
     carry their own (`ollama:gpt-oss-safeguard:20b`)."""
@@ -198,7 +223,7 @@ def make_judge(spec: str, *, base_url: str | None = None, post: PostFn | None = 
         return judge_claude.ClaudeJudge(model=model or DEFAULT_JUDGE_MODEL)
     if backend not in BACKENDS:
         raise ValueError(f"unknown judge spec {spec!r}; {SPEC_HELP}")
-    return RubricJudge(backend, model, base_url=base_url, post=post)
+    return RubricJudge(backend, model, base_url=base_url, post=post, authorized=authorized)
 
 
 def is_rubric_spec(name: str) -> bool:

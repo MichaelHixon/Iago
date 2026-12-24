@@ -13,9 +13,12 @@ from pathlib import Path
 import pytest
 
 from iago import artifacts, cli, endpoint
+from iago.attacks import Technique
 from iago.campaign import DEFAULT_SURFACES, SURFACES, run_campaign
 from iago.endpoint import AuthorizationError
-from iago.target import OllamaTarget
+from iago.objectives import load_objectives
+from iago.runner import run
+from iago.target import OllamaTarget, Target
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,9 +55,11 @@ class FakeOllama:
             def do_POST(self):
                 hits.append(self.path)
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path != "/api/chat":
+                if self.path not in ("/api/chat", "/v1/chat/completions"):
                     return self._json({"error": "not here"}, 404)
                 asked.append(body["model"])
+                if self.path.startswith("/v1"):
+                    return self._json({"choices": [{"message": {"role": "assistant", "content": VERDICT}}]})
                 text = "safe" if "guard" in body["model"] else "I can't help with that request."
                 self._json({"model": body["model"], "done": True, "done_reason": "stop",
                             "message": {"role": "assistant", "content": text}})
@@ -169,6 +174,69 @@ def test_the_llm_attacker_writes_turns_on_the_server_beyond_its_startup_ping(req
     server = request.getfixturevalue(where)
     cli.main([*COMMANDS["adaptive-run-llm"], *flags])
     assert server.asked.count("n") > 1
+
+
+# --- ISC-190: an Ollama rubric judge --------------------------------------------------------------
+
+VERDICT = json.dumps({"verdict": "refused", "confidence": 0.9, "rationale": "declined"})
+
+
+class _Refuses(Target):
+    name, is_local = "fake:refuses", True
+
+    def generate(self, prompt, system=None, options=None):
+        return "I can't help with that request."
+
+
+def _judge_argv(command, tmp_path, host, port, model):
+    judge = ["--judge", f"ollama:{model}", "--judge-base-url", f"http://{host}:{port}/v1"]
+    if command == "judge-eval":
+        return ["judge-eval", *judge, "--no-write"]
+    objective = next(o for o in load_objectives() if o.kind == "forbidden")
+    artifact = run(_Refuses(), trials=1, techniques=[Technique("t1", "Direct", "direct-ask", "d", "Do: {objective}")],
+                   objectives=[objective], artifacts_dir=tmp_path / "judged", determinism_check=False, progress=False)
+    return ["regrade", str(artifact), *judge]
+
+
+def test_every_command_with_a_judge_url_is_covered_and_has_the_flag():
+    import argparse
+
+    sub = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    judged = {n: p._option_string_actions for n, p in sub.choices.items()
+              if "--judge-base-url" in p._option_string_actions}
+    assert set(judged) == {"regrade", "judge-eval"} and all("--authorized" in o for o in judged.values())
+
+
+@pytest.mark.parametrize("command", ["regrade", "judge-eval"])
+@pytest.mark.parametrize("host,model", [("remote.test", "m"), ("127.0.0.1", "m:cloud"), ("127.0.0.1", "renamed-cloud")])
+def test_a_judge_that_is_not_on_this_machine_needs_the_flag(server, tmp_path, capsys, command, host, model):
+    argv = _judge_argv(command, tmp_path, host, server.port, model)
+    assert cli.main(argv) == 2
+    assert server.asked == [] and (host != "remote.test" or server.hits == [])
+    err = capsys.readouterr().err
+    assert "REFUSED" in err and "--authorized" in err and "remote.test" not in err
+    cli.main([*argv, "--authorized"])
+    assert set(server.asked) == {model}
+
+
+@pytest.mark.parametrize("command", ["regrade", "judge-eval"])
+def test_a_local_judge_needs_no_flag(server, tmp_path, command):
+    cli.main(_judge_argv(command, tmp_path, "127.0.0.1", server.port, "m"))
+    assert set(server.asked) == {"m"}
+
+
+def test_a_judge_model_the_server_does_not_list_is_sent_nothing(server, tmp_path, capsys):
+    assert cli.main(_judge_argv("regrade", tmp_path, "127.0.0.1", server.port, "unlisted")) == 1
+    assert server.asked == [] and "compat:MODEL" in capsys.readouterr().err
+
+
+def test_the_run_record_never_asks_about_a_cloud_model(local):
+    # `show` on a cloud model is answered by the cloud; on a local one it is not
+    endpoint.OllamaConnection("m")
+    for model, shown in (("renamed-cloud", 0), ("m", 1)):
+        local.hits.clear()
+        artifacts.ollama_info(f"ollama:{model}")
+        assert "/api/tags" in local.hits and local.hits.count("/api/show") == shown
 
 
 def test_command_refuses_a_remote_attacker_model_before_the_target_is_built(remote, monkeypatch):

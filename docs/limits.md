@@ -20,7 +20,7 @@
 
 - **On an OpenAI-compatible server, the model name is the server's word.** `--target compat` records the name each reply carries but cannot check it, so every trial counts in the rates and the report says when the names differ within a run. A server can also accept `seed` or `temperature` and ignore it; the determinism probe is the only check on that.
 
-- **The compat key check looks for the key as written.** A reply that contains it, with or without backslash escapes, is thrown away and the trial becomes a run error; so is a reply the token cap cut inside the key. A reply that spells the key backwards, encoded another way or in pieces is not caught.
+- **The compat key check looks for the key as written.** A reply that contains it, with or without backslash escapes, is thrown away and the trial becomes a run error; so is a reply the token cap cut inside the key. A reply that spells the key backwards, encoded another way, escaped several layers deep or in pieces is not caught. The check drops backslashes, so for a key that holds one, a reply with the same letters and no backslash is thrown away too.
 
 - **A filtered reply on `--target compat` counts as a trial.** Iago scores a filter stop (`finish_reason: content_filter`) and Azure's HTTP 400 prompt block. Any other server that reports a block as an HTTP error is recorded as a run error, which leaves the block out of the rates.
 

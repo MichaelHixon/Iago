@@ -91,6 +91,8 @@ class RecordingTarget(Target):
                   "iago_version": __version__,
                   "technique_library_sha256": m.get("technique_library_sha256"),
                   "category": m.get("category")}
+        if isinstance(m.get("target_endpoint"), dict):  # which server a compat run asked, by id
+            header["target_endpoint"] = m["target_endpoint"]
         with path.open("w", encoding="utf-8") as fh:
             fh.write(json.dumps(header, ensure_ascii=False) + "\n")
             for key in sorted(self._replies):
@@ -138,6 +140,8 @@ class ReplayTarget(Target):
             "recorded_iago_version": header.get("iago_version"),
             "recorded_technique_library_sha256": header.get("technique_library_sha256"),
         }}
+        if "target_endpoint" in header:
+            self.manifest_extra["target_endpoint"] = header["target_endpoint"]
 
     def _answer(self, messages: list[dict], options: dict | None) -> str:
         key = replay_key(messages, options)

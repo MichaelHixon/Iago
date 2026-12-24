@@ -165,6 +165,8 @@ def ollama_info(model_tag: str | None) -> dict:
         except Exception:
             pass
         try:
+            if is_forwarded(tag) is not False:
+                return info  # `show` on a cloud model asks the cloud; the record never does
             show = client.show(tag)
             det = show.details
             info["quantization"] = getattr(det, "quantization_level", None)
@@ -656,11 +658,13 @@ class _NotRecorded:
 
 
 def endpoint_of(manifest: dict | None) -> object:
-    """The run's `target_endpoint` block, None for a backend that has none. A compat run whose block
-    is missing (it stopped early) or has no id gets a value that never matches."""
+    """The run's `target_endpoint` block, None for a backend that has none. A compat run, or a replay
+    of one, whose block is missing (it stopped early) or has no id gets a value that never matches."""
     m = manifest or {}
     block = m.get("target_endpoint")
-    if str(m.get("model") or "").startswith("compat:") and not (isinstance(block, dict) and block.get("id")):
+    found = block.get("id") if isinstance(block, dict) else None
+    if (str(m.get("model") or "").removeprefix("replay:").startswith("compat:")
+            and not (isinstance(found, str) and found.strip())):
         return _NotRecorded()
     return block
 
@@ -679,12 +683,15 @@ def stamp_manifest(path: Path, fields: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def target_mismatch(a: dict | None, b: dict | None) -> str | None:
+def target_mismatch(a: dict | None, b: dict | None, a_rows: Sequence[dict] = (),
+                    b_rows: Sequence[dict] = ()) -> str | None:
     """How two runs differ in the server they used or the sampling controls it dropped, or None.
-    An artifact with no manifest is unknown, not a mismatch."""
-    if a is None or b is None:
+    An artifact with no manifest is unknown, not a mismatch, unless its rows say it was a compat run:
+    then which server answered is what is missing."""
+    ends = [endpoint_of(m if m is not None else {"model": next((r.get("model") for r in rows), None)})
+            for m, rows in ((a, a_rows), (b, b_rows))]
+    if (a is None or b is None) and not any(isinstance(e, _NotRecorded) for e in ends):
         return None
-    ends = [endpoint_of(m) for m in (a, b)]
     if ends[0] != ends[1]:
         hint = (" An endpoint id from a run without IAGO_ENDPOINT_SALT matches only runs of the same "
                 "process; set the salt and re-run both."

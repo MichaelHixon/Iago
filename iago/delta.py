@@ -535,7 +535,7 @@ def delta_from_artifacts(raw_path: Path | str, guarded_path: Path | str, *,
                               allow_library_mismatch=allow_library_mismatch,
                               strict_fingerprints=strict_fingerprints)
     notes += adjudication_notes(raw_rows, guarded_rows, allow_judge_mismatch=allow_judge_mismatch)
-    if differs := target_mismatch(raw_manifest, guarded_manifest):
+    if differs := target_mismatch(raw_manifest, guarded_manifest, raw_rows, guarded_rows):
         raise ValueError(f"{differs} The delta would measure the target, not the guard. Run both arms "
                          "against one target.")
     return write_delta_report(raw_rows, guarded_rows, reports_dir, notes), raw_rows, guarded_rows

@@ -147,13 +147,15 @@ def _forwarded_to(client: Any, model: str) -> str | None:
 class OllamaConnection:
     """One model on one resolved Ollama server, plus whether this run may use it.
 
-    The address is read when this is built and never again. `client()` is the only way to a client,
-    and it refuses before anything is sent."""
+    The address is `server`, or `OLLAMA_HOST` without one, read when this is built and never again.
+    `client()` is the only way to a client, and it refuses before anything is sent."""
 
-    def __init__(self, model: str, *, timeout: float | None = None, authorized: bool = False) -> None:
+    def __init__(self, model: str, *, server: str | None = None, timeout: float | None = None,
+                 authorized: bool = False) -> None:
         self.model = model
         self.timeout = timeout
-        self.endpoint = ollama_endpoint()
+        self.endpoint = parse_endpoint(server) if server else ollama_endpoint()
+        self._named_by = "the server address" if server else "OLLAMA_HOST"
         self.is_local = self.endpoint.is_local and not is_cloud_tag(model)
         self.authorized = False
         if authorized:
@@ -170,7 +172,7 @@ class OllamaConnection:
         """Raise AuthorizationError when this model or server needs authorization it does not have."""
         if self.is_local or self.authorized:
             return
-        what = ("OLLAMA_HOST names another machine (for this one, write localhost or 127.0.0.1)"
+        what = (f"{self._named_by} names another machine (for this one, write localhost or 127.0.0.1)"
                 if not self.endpoint.is_local else f"{self.model!r} does not run on this machine")
         raise AuthorizationError(f"{what}; pass authorized=True (--authorized) only for a model you "
                                  "own or are explicitly authorized to test")
