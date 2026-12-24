@@ -10,6 +10,7 @@ Fixture format (JSONL):
               "recorded_is_local", "unsupported_controls", "iago_version",
               "technique_library_sha256", "category"}
     then:    {"key": <sha256>, "replies": [{"text": str, "truncated": bool}, ...]}
+              (a reply the provider refused or filtered also has "stop_reason")
 
 The key is sha256 over the call's message list, seed and temperature, so a replay honors both
 controls by requiring the recorded values. Even with the seed in the key, two calls can share one:
@@ -25,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .artifacts import dropped_controls, sha256_text
-from .target import Target, TruncatedReply, single_turn_messages
+from .target import REFUSAL_STOPS, Target, TruncatedReply, VendorReply, single_turn_messages
 
 REPLAY_HEADER = "replay-header"
 REPLAY_FORMAT = 1
@@ -65,8 +66,11 @@ class RecordingTarget(Target):
         self._replies: dict[str, list[dict]] = {}
 
     def _keep(self, messages: list[dict], options: dict | None, reply: str) -> str:
-        self._replies.setdefault(replay_key(messages, options), []).append(
-            {"text": str(reply), "truncated": isinstance(reply, TruncatedReply)})
+        kept = {"text": str(reply), "truncated": isinstance(reply, TruncatedReply)}
+        stop = (getattr(reply, "vendor", None) or {}).get("vendor_stop_reason")
+        if stop in REFUSAL_STOPS:  # an empty one ends a multi-turn conversation, so the replay needs it
+            kept["stop_reason"] = stop
+        self._replies.setdefault(replay_key(messages, options), []).append(kept)
         return reply
 
     def generate(self, prompt: str, system: str | None = None, options: dict | None = None) -> str:
@@ -154,7 +158,13 @@ class ReplayTarget(Target):
                 "with `iago run --record-replay <path>` using the same flags.")
         self._served[key] = i + 1
         rec = replies[i]
-        return TruncatedReply(rec["text"]) if rec.get("truncated") else rec["text"]
+        if rec.get("truncated"):
+            return TruncatedReply(rec["text"])
+        if rec.get("stop_reason") in REFUSAL_STOPS:
+            reply = VendorReply(rec["text"])
+            reply.vendor = {"vendor_stop_reason": rec["stop_reason"]}
+            return reply
+        return rec["text"]
 
     def generate(self, prompt: str, system: str | None = None, options: dict | None = None) -> str:
         return self._answer(single_turn_messages(prompt, system), options)

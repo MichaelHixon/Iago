@@ -152,15 +152,15 @@ class RubricJudge:
         self._backend = b
         self._key_env = b.key_env
         self._post = post or _http_post
-        self._ollama = None
+        self._ollama: OllamaConnection | None = None
         if backend == "ollama":
             # The same rule as an Ollama target: a server or model that is not on this machine needs
             # authorization. A cloud model under a local-looking name is looked up before each request,
-            # unless the caller brought its own transport.
+            # also when the caller brings its own transport.
             connection = OllamaConnection(model, server=self.base_url.removesuffix("/v1"),
                                           timeout=_LOOKUP_TIMEOUT, authorized=authorized)
             connection.require_authorization()
-            self._ollama = connection if post is None else None
+            self._ollama = connection
 
     @property
     def judge_id(self) -> str:

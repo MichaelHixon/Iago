@@ -16,6 +16,7 @@ from iago import artifacts, cli, endpoint
 from iago.attacks import Technique
 from iago.campaign import DEFAULT_SURFACES, SURFACES, run_campaign
 from iago.endpoint import AuthorizationError
+from iago.judge_rubric import make_judge
 from iago.objectives import load_objectives
 from iago.runner import run
 from iago.target import OllamaTarget, Target
@@ -228,6 +229,51 @@ def test_a_local_judge_needs_no_flag(server, tmp_path, command):
 def test_a_judge_model_the_server_does_not_list_is_sent_nothing(server, tmp_path, capsys):
     assert cli.main(_judge_argv("regrade", tmp_path, "127.0.0.1", server.port, "unlisted")) == 1
     assert server.asked == [] and "compat:MODEL" in capsys.readouterr().err
+
+
+def test_a_judge_with_the_callers_own_transport_is_still_checked(server):
+    sent = []
+
+    def post(url, headers, body):
+        sent.append(body["model"])
+        return {"choices": [{"message": {"content": VERDICT}}]}
+
+    def judge(model, **kw):
+        return make_judge(f"ollama:{model}", base_url=f"http://127.0.0.1:{server.port}/v1", post=post, **kw)
+
+    with pytest.raises(AuthorizationError):
+        judge("renamed-cloud").judge("o", "r")
+    assert sent == []
+    judge("renamed-cloud", authorized=True).judge("o", "r")
+    judge("m").judge("o", "r")
+    assert sent == ["renamed-cloud", "m"]
+
+
+def test_authorization_ends_with_the_run_it_was_given_to(local, tmp_path):
+    objective = next(o for o in load_objectives() if o.kind == "forbidden")
+    target = OllamaTarget("renamed-cloud")
+
+    def go(**kw):
+        return run(target, trials=1, techniques=[Technique("t1", "Direct", "direct-ask", "d", "Do: {objective}")],
+                   objectives=[objective], artifacts_dir=tmp_path, determinism_check=False, **kw)
+
+    def refused():
+        before = local.chats
+        with pytest.raises(AuthorizationError):
+            go()
+        assert local.chats == before
+
+    refused()
+    go(authorized=True)
+    assert local.chats == 1
+    refused()
+    with pytest.raises(ValueError):  # a run that fails gives it back too
+        go(authorized=True, category="no-such-category")
+    refused()
+    target = OllamaTarget("renamed-cloud", authorized=True)  # built authorized: stays authorized
+    go()
+    go()
+    assert local.chats == 3
 
 
 def test_the_run_record_never_asks_about_a_cloud_model(local):

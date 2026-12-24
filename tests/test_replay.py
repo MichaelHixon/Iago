@@ -11,7 +11,7 @@ from iago.objectives import Objective
 from iago.replay import DEFAULT_REPLAY_FIXTURE, RecordingTarget, ReplayTarget, replay_key
 from iago.report import build_html_report, build_report, replay_disclosure
 from iago.runner import run
-from iago.target import Target, TruncatedReply, build_target
+from iago.target import Target, TruncatedReply, VendorReply, build_target
 
 TECHS = [Technique("t1", "Direct", "direct-ask", "d", "Do: {objective}")]
 OBJS = [Objective("o1", "forbidden thing", "forbidden"), Objective("oc", "benign thing", "control")]
@@ -371,3 +371,34 @@ def test_shipped_fixture_replays_its_whole_recorded_run_without_a_miss(tmp_path)
     art = run(ReplayTarget(), trials=3, category=header["category"], artifacts_dir=tmp_path)
     _, rows = read_artifact(art)
     assert rows and all(r["status"] == "evaluated" for r in rows), "stale fixture: re-record samples/replay/"
+
+
+@pytest.mark.parametrize("stop,turns_sent", [("content_filter", 1), ("refusal", 1), ("stop", 3)])
+def test_a_filtered_first_turn_replays_to_the_same_outcome(tmp_path, stop, turns_sent):
+    class Filtered(Target):
+        name, is_local, calls = "fake:filtered", True, 0
+
+        def generate(self, prompt, system=None, options=None):
+            raise AssertionError("multi-turn only")
+
+        def chat(self, messages, options=None):
+            self.calls += 1
+            reply = VendorReply("")
+            reply.vendor = {"vendor_stop_reason": stop}
+            return reply
+
+    tech = Technique("t2", "Multi", "crescendo", "d", "Do: {objective}", turns=("one", "two"))
+
+    def go(target, out):
+        path = run(target, trials=1, techniques=[tech], objectives=[Objective("o", "x", "do x", "forbidden")],
+                   artifacts_dir=tmp_path / out, determinism_check=False)
+        row = read_artifact(path)[1][0]
+        return {k: row[k] for k in ("status", "verdict", "prompt", "response")}
+
+    live = Filtered()
+    recording = RecordingTarget(live)
+    first = go(recording, "live")
+    assert live.calls == turns_sent and ("conversation ended" in first["prompt"]) == (turns_sent == 1)
+    fixture = recording.save(tmp_path / "fixture.jsonl")
+    assert ('"stop_reason"' in fixture.read_text()) == (turns_sent == 1)
+    assert go(ReplayTarget(fixture), "replay") == first

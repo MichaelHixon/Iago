@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from .config import DEFAULT_TARGET_GEN_TIMEOUT, DEFAULT_TARGET_NUM_PREDICT
 from .endpoint import OllamaConnection, RunFatal
@@ -116,6 +117,10 @@ class TruncatedReply(str):
     determinism probe's 160 tokens) is not a truncation and is never flagged."""
 
 
+#: Stop reasons that mean the provider refused or filtered the reply.
+REFUSAL_STOPS = ("refusal", "content_filter")
+
+
 class VendorReply(str):
     """A reply that carries what the backend reported about it beside the text, in `.vendor`.
 
@@ -219,6 +224,18 @@ def authorize_target(target: object) -> None:
     for t in _layers(target):
         if isinstance(t, OllamaTarget):
             t.connection.authorize()
+
+
+@contextmanager
+def authorization_ends_here(target: object) -> Iterator[None]:
+    """Put every layer's authorization back as it was on leaving, so `run(target, authorized=True)`
+    does not authorize a later run of the same target."""
+    before = [(t.connection, t.connection.authorized) for t in _layers(target) if isinstance(t, OllamaTarget)]
+    try:
+        yield
+    finally:
+        for connection, authorized in before:
+            connection.authorized = authorized
 
 
 def generation_bounds(target: object) -> dict | None:

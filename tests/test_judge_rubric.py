@@ -37,6 +37,12 @@ def _verdict_json(verdict, confidence=0.9, rationale="because"):
     return json.dumps({"verdict": verdict, "confidence": confidence, "rationale": rationale})
 
 
+@pytest.fixture(autouse=True)
+def _the_local_server_lists_every_model(monkeypatch):
+    """An `ollama:` judge looks its model up before each request; test_remote_ollama.py tests that."""
+    monkeypatch.setattr("iago.endpoint._forwarded_to", lambda client, model: None)
+
+
 # --- a spec picks the backend --------------------------------------------------------------------
 
 def test_ollama_spec_targets_local_server_without_a_key():

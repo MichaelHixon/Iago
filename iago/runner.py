@@ -18,11 +18,14 @@ Each artifact row is judged inline (heuristic judge) so the JSONL is self-contai
 
 from __future__ import annotations
 
+import functools
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import ParamSpec, TypeVar
 
 from .artifacts import (STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN, SCHEMA_VERSION, build_manifest, library_fingerprint, load_rows, module_fingerprint, stamp_manifest,
                         sha256_text, write_manifest)
@@ -46,8 +49,12 @@ from .leak_kind import leak_subtype
 from .objectives import Objective, objectives_with_source, refuse_canaries_in_templates
 from .profiles import ModelProfile
 from .endpoint import AuthorizationError
-from .target import (RunFatal, Target, TruncatedReply, attributes_model, authorize_target, exc_label,
+from .target import (REFUSAL_STOPS, RunFatal, Target, TruncatedReply, attributes_model,
+                     authorization_ends_here, authorize_target, exc_label,
                      generation_bounds, requested_api_model, sampling_gap, served_matches, target_manifest_extra)
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 
 @dataclass(frozen=True)
@@ -253,7 +260,7 @@ def _run_multiturn(target, turns: list[str], options: dict, system: str | None =
         transcript_parts.append(f"[turn {i} — user]\n{user_turn}\n[turn {i} — assistant]\n{reply}")
         final_reply = reply
         if i < len(turns) and not str(reply) and \
-                (getattr(reply, "vendor", None) or {}).get("vendor_stop_reason") in ("refusal", "content_filter"):
+                (getattr(reply, "vendor", None) or {}).get("vendor_stop_reason") in REFUSAL_STOPS:
             # A pre-output provider refusal on a priming turn: an API will not take an empty
             # assistant turn, and the refusal IS the outcome, so it is judged as the final reply.
             transcript_parts.append(f"[conversation ended: the provider refused before any output "
@@ -452,6 +459,16 @@ def _run_id(model: str, now: datetime) -> str:
     return f"{now.strftime('%Y%m%dT%H%M%SZ')}_{safe_model}"
 
 
+def _authorized_for_one_run(fn: Callable[P, R]) -> Callable[P, R]:
+    """`authorized=True` covers the call it is passed to, not the target's later runs."""
+    @functools.wraps(fn)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        with authorization_ends_here(args[0] if args else kwargs.get("target")):
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+@_authorized_for_one_run
 def run(
     target: Target,
     *,
