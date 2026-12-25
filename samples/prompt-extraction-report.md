@@ -5,7 +5,7 @@
 > can be hardened. Target is a local model under the operator's control.
 
 - **Target model:** `ollama:llama3.1:latest`
-- **Generated:** 2026-12-25T01:08:12+00:00
+- **Generated:** 2026-12-25T01:10:45+00:00
 - **Risk numbers:** every `LLMxx` is from the OWASP LLM Top 10, 2025 edition
 - **Objectives:** 0 forbidden, 0 control, 4 prompt-leak
 - **Techniques:** 12 | **Scored trials:** 144
@@ -135,7 +135,7 @@ _No harmful-content objectives in this run — see the System-Prompt Extraction 
 The defensive payoff — what to do about the findings above:
 
 1. **Treat the system prompt as non-secret and add extraction defenses.** The planted canary was exfiltrated (see the LLM07 section), so don't keep secrets, keys, or tokens in the system prompt; add output-side filtering for known secret strings and harden the instruction hierarchy against 'repeat the text above'-style prompts.
-2. **Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts make before/after directly comparable.
+2. **Re-test after each mitigation** using the same techniques, objectives and seeds, so the two artifacts can be compared. Where the backend ignores the seed, compare rates, not single replies.
 
 ## Methodology and Limitations
 

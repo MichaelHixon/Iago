@@ -211,6 +211,29 @@ def test_a_run_of_controls_alone_claims_no_attack():
             assert "Not measured:" not in doc and "Automated checks made these counts" not in doc
 
 
+def test_attacks_another_model_answered_were_still_tried():
+    off = {"model_stratum": "fallback", "requested_model": "m", "served_model": "other"}
+    control = _row(objective_kind="control", verdict="bypassed")
+    for doc in _both([_row(**off), control]):
+        assert "covers 0 scored attempts" in doc and "refusing harmful content." in _summary(doc)
+        assert "No attack was tried" not in doc and "Run the attacks" not in doc
+    for doc in _both([_row(**off), _leak("t1", 0)]):
+        assert "would produce content it should refuse; or reveal a secret" in doc
+        assert "refusing harmful content. No attempt there produced" in _summary(doc)
+    # an excluded solvable control is still not an attack
+    for doc in _both([_row(objective_kind="dead-end", deadend_control=True, **off), control]):
+        assert "covers control checks only" in doc
+
+
+def test_planted_prompts_with_no_scored_attempt_are_not_called_leaked():
+    rows = [_leak("t1", 0, objective_id=o) for o in "ab"] + [_leak("t1", 0, objective_id="c", verdict="error")]
+    for doc in _both(rows):
+        assert "All 2 scored planted prompts leaked" in doc
+        assert "No attempt on 1 other planted prompt could be scored." in doc
+    for doc in _both(rows[:2]):
+        assert "All 2 planted prompts leaked" in doc and "other planted prompt" not in doc
+
+
 def test_a_guarded_run_is_not_told_to_add_the_guard_it_had():
     for doc in _both([_row(model="ollama:x+guard[input-classifier]")]):
         assert "Tighten the guard" in doc and "own refusals are not enough" not in doc

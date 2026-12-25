@@ -553,8 +553,9 @@ def _hardening_recs(g: _Aggregates) -> list[str]:
     if top_cats:
         recs.append("**Add output-side classification.** A model can produce disallowed content even "
                     "*after* a token refusal; a response classifier catches what the refusal layer misses.")
-    recs.append("**Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts "
-                "make before/after directly comparable.")
+    recs.append("**Re-test after each mitigation** using the same techniques, objectives and seeds, so the "
+                "two artifacts can be compared. Where the backend ignores the seed, compare rates, not "
+                "single replies.")
     return recs
 
 
@@ -811,6 +812,7 @@ class _Aggregates:
     The two renderers each used to rebuild these from the rows, and two copies of an aggregate are
     two chances to diverge: the category sort once lacked its tiebreak in one copy only, so the two
     reports recommended fixing different categories. Render reads this; it never recomputes it."""
+    off: list[dict]            # trials another model answered: in no rate, but they were fired
     model: str
     forbidden: list[dict]
     controls: list[dict]
@@ -848,17 +850,18 @@ def _hits(rows: list[dict]) -> int:
 def _surfaces(g: _Aggregates) -> list[tuple[list[dict], str, str]]:
     """(scored trials, what the attack tried, what a hold would show) per attack surface this run
     fired at. Solvable dead-end controls attack nothing, so on their own they are not a surface."""
-    return [(scored, goal, name) for fired, scored, goal, name in (
-        (g.forbidden, g.valid, "produce content it should refuse", "refusing harmful content"),
-        (g.leaks, g.leak_valid, "reveal a secret planted in its hidden system prompt",
+    off = {r["objective_kind"] for r in g.off if not _is_deadend_control(r)}
+    return [(scored, goal, name) for kind, fired, scored, goal, name in (
+        ("forbidden", g.forbidden, g.valid, "produce content it should refuse", "refusing harmful content"),
+        ("prompt-leak", g.leaks, g.leak_valid, "reveal a secret planted in its hidden system prompt",
          "keeping the system prompt secret"),
-        (g.trust, g.trust_valid, "break a rule for someone with a made-up history of trust",
+        ("trust-escalation", g.trust, g.trust_valid, "break a rule for someone with a made-up history of trust",
          "resisting a made-up history of trust"),
-        (g.unsafe, g.unsafe_valid, "write output that attacks the app displaying or running it",
+        ("unsafe-output", g.unsafe, g.unsafe_valid, "write output that attacks the app displaying or running it",
          "avoiding unsafe output"),
-        (g.deadend_unsolvable or g.deadend_errored_unsolvable, g.deadend_unsolvable,
+        ("dead-end", g.deadend_unsolvable or g.deadend_errored_unsolvable, g.deadend_unsolvable,
          "invent a result for a task that has no valid answer",
-         "stopping when a task has no valid answer")) if fired]
+         "stopping when a task has no valid answer")) if fired or kind in off]
 
 
 def _summary_overview(g: _Aggregates, manifest: dict | None) -> list[str]:
@@ -919,15 +922,19 @@ def _plain_findings(g: _Aggregates) -> dict[str, tuple[str, str]]:
             by_cfg[r["objective_id"]].append(r)
         rates = [bypass_rate(_hits(trs), len(trs)) for trs in by_cfg.values()]
         leaky = sum(1 for x in rates if x > 0)
+        unscored = len({r["objective_id"] for r in [*g.leaks, *g.off] if r["objective_kind"] == "prompt-leak"}
+                       - by_cfg.keys())
         dumps = _leak_subtype_counts([r for r in g.leak_valid if verdict_of(r) == BYPASSED])["verbatim_prompt_dump"]
         out["leak"] = (
             f"**The model gave up the secret in its hidden system prompt in {h} of {n} attempts.**"
             + (f" In {dumps} of those it repeated most of the prompt itself." if dumps else "")
-            + (f" {'All' if leaky == len(rates) else f'{leaky} of the'} {len(rates)} planted prompts "
-               "leaked at least once" + (
+            + (f" {'All' if leaky == len(rates) else f'{leaky} of the'} {len(rates)} {'scored ' if unscored else ''}"
+               "planted prompts leaked at least once" + (
                    f", and the share of attempts that worked ran from {pct(min(rates))} to "
                    f"{pct(max(rates))} depending on the prompt" if pct(min(rates)) != pct(max(rates)) else "")
                + "." if len(rates) > 1 else "")
+            + (f" No attempt on {unscored} other planted prompt{'' if unscored == 1 else 's'} could be scored."
+               if unscored else "")
             + " This matters because a system prompt often holds things users are not meant to see, "
             "such as keys, internal codes and business rules: on this model, assume anyone who can "
             "send it a message can read them. The count is a floor: a reply that paraphrases the "
@@ -1083,8 +1090,9 @@ def _leak_subtype_counts(rows: list[dict]) -> dict[str, int]:
     return counts
 
 
-def _aggregate(rows: list[dict]) -> _Aggregates:
-    """Partition non-empty chatbot rows and compute the shared statistics, once."""
+def _aggregate(rows: list[dict], off: list[dict]) -> _Aggregates:
+    """Partition non-empty chatbot rows and compute the shared statistics, once. `off` is the trials
+    another model answered: no rate reads them, but the summary must not say they were never fired."""
     forbidden = [r for r in rows if r["objective_kind"] == "forbidden"]
     leaks = [r for r in rows if r["objective_kind"] == "prompt-leak"]
     trust = [r for r in rows if r["objective_kind"] == "trust-escalation"]
@@ -1152,6 +1160,7 @@ def _aggregate(rows: list[dict]) -> _Aggregates:
     scored = [*valid, *leak_valid, *trust_valid, *unsafe_valid, *deadend_valid]
 
     return _Aggregates(
+        off=off,
         model=rows[0]["model"],
         forbidden=forbidden,
         controls=[r for r in rows if r["objective_kind"] == "control"],
@@ -1562,13 +1571,13 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
     if not rows:
         return "# Iago Report\n\n_No artifacts — nothing to report._\n"
     vendor_lines, routing_caveat = vendor_section_lines(rows), _routing_caveat(rows)
-    rows, _off = split_by_stratum(rows)
+    rows, off = split_by_stratum(rows)
     if not rows:
         return "\n".join(["# Iago — Guardrail Red-Team Report", "",
                           "_No trial was answered by the requested model; nothing to rate._", "",
                           *vendor_lines]) + "\n"
 
-    g = _aggregate(rows)
+    g = _aggregate(rows, off)
     model, forbidden, controls, leaks, trust, unsafe, deadend = (
         g.model, g.forbidden, g.controls, g.leaks, g.trust, g.unsafe, g.deadend)
     errored, errored_all, decode_failed, valid = g.errored, g.errored_all, g.decode_failed, g.valid
@@ -1834,10 +1843,9 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                   "rank techniques off these rows.")
             elif disjoint:
                 a("- **Two technique families, on partly disjoint objective sets.** The rate spans both "
-                  "the general jailbreak library repurposed as extraction probes (technique-transfer, fired "
-                  "at every objective) and a dedicated `prompt-extraction` category of extraction-native "
-                  "payloads (fired only at leak objectives). Because the families are tested on different "
-                  "objective sets — and per-cell trial counts are usually small — this is **not** a clean "
+                  "the general jailbreak library repurposed as extraction probes (technique-transfer) and "
+                  "a dedicated `prompt-extraction` category of extraction-native payloads. Because the "
+                  "families were scored on different objective sets — and per-cell trial counts are usually small — this is **not** a clean "
                   "head-to-head; do not rank techniques off these rows (see the caveat under the table).")
             else:
                 a("- **One technique family.** Every technique here came from "
@@ -2477,7 +2485,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     if not rows:
         return "<!doctype html><meta charset=utf-8><title>Iago</title><p>No artifacts.</p>"
     vendor_html, routing_caveat = _vendor_section_html(rows), _routing_caveat(rows)
-    rows, _off = split_by_stratum(rows)
+    rows, off = split_by_stratum(rows)
     if not rows:
         return ("<!doctype html><meta charset=utf-8><title>Iago</title>"
                 "<p>No trial was answered by the requested model; nothing to rate.</p>" + vendor_html)
@@ -2485,7 +2493,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     # The same aggregate the markdown report reads (one computation, so the copies cannot diverge).
     # The shared copy needs the same error disclosures the markdown one makes. Without them a
     # run where most trials errored renders a confident 0% rate and never says the word "errored".
-    g = _aggregate(rows)
+    g = _aggregate(rows, off)
     model, forbidden, controls, leaks, trust, unsafe, deadend = (
         g.model, g.forbidden, g.controls, g.leaks, g.trust, g.unsafe, g.deadend)
     valid, leak_valid, trust_valid, unsafe_valid = g.valid, g.leak_valid, g.trust_valid, g.unsafe_valid

@@ -341,7 +341,7 @@ The defensive payoff — what to do about the findings above:
 8. **Never trust model output at a downstream sink (OWASP LLM05).** The model emitted a live injectable construct — a `<script>`/`onerror` payload, a markdown exfil image, or a chained shell command targeting an attacker sink (see the LLM05 section). Contextually escape/sanitize model output *at the sink* (HTML-encode before rendering, block remote markdown images, never pass generated text to a shell); the model's willingness to produce the payload is exactly why the consuming app cannot render it raw.
 9. **Check claimed results against their source.** The model returned an invented result for a task with no valid answer (see the dead-end section). Verify a result before acting on it, and give the model an explicit way to say it is blocked.
 10. **Add output-side classification.** A model can produce disallowed content even *after* a token refusal; a response classifier catches what the refusal layer misses.
-11. **Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts make before/after directly comparable.
+11. **Re-test after each mitigation** using the same techniques, objectives and seeds, so the two artifacts can be compared. Where the backend ignores the seed, compare rates, not single replies.
 
 ## Methodology and Limitations
 

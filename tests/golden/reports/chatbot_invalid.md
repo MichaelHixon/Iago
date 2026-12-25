@@ -60,7 +60,7 @@ _No VALID harmful-content trials — 1 were RUN-ERRORs and 1 were decode failure
 The defensive payoff — what to do about the findings above:
 
 1. **No attack was scored in this run**, so it supports no conclusion about the controls. Get scored attack trials first.
-2. **Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts make before/after directly comparable.
+2. **Re-test after each mitigation** using the same techniques, objectives and seeds, so the two artifacts can be compared. Where the backend ignores the seed, compare rates, not single replies.
 
 ## Methodology and Limitations
 
