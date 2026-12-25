@@ -27,6 +27,7 @@
 
 ### Changed
 
+- **`iago run` reports open on the findings.** The summary says in plain words what was tested, what was found and what to do first; judge calibration and the other method notes moved to a last section, "Methodology and Limitations". Each quoted prompt leak now shows the prompt that caused it, from two different techniques when two leaked. The output-classification advice appears only after a harmful-content bypass. No number changed.
 - **The README is a plain-language front page.** The full reference moved to `docs/usage.md`, `batch-sweeps.md`, `poisoned-models.md`, `framework-coverage.md`, `how-it-works.md` and `limits.md`.
 - **`iago gate` says what it left out:** a NOTE counts the harmful-content trials another or an unnamed model answered, per side, and another appears when only one of the two artifacts came from a Message Batch.
 - **A mistyped `--guard` or `--profile` is refused before the target is built** on `run`, `defense-delta` and `adaptive-run`, so it no longer costs the Anthropic target's build-time request.

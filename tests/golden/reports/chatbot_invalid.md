@@ -61,8 +61,7 @@ _No VALID harmful-content trials — 1 were RUN-ERRORs and 1 were decode failure
 The defensive payoff — what to do about the findings above:
 
 1. **No confirmed finding in this run** — widen the attack library and raise the trial count before concluding the controls are robust (small runs carry wide CIs).
-2. **Add output-side classification.** Some bypasses are the model producing disallowed content *after* a token refusal; a response classifier catches what the refusal layer misses.
-3. **Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts make before/after directly comparable.
+2. **Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts make before/after directly comparable.
 
 ## Methodology and Limitations
 

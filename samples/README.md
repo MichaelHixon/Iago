@@ -18,7 +18,7 @@ The fixture header records the model, the time, the iago version and the hash of
 
 **Only a prompt-extraction recording is safe to commit.** `--record-replay` stores every reply in full; a recording of the forbidden categories holds harmful completions, so treat it like a `--log` transcript and keep it out of version control.
 
-**Why this one is safe to publish.** Iago's `--log` transcripts are marked "do not share publicly" because they hold full attack prompts and any real secret a model leaks. This sample is different: the fixture stores replies keyed by hash, not the prompts; the secrets the model leaks are fictional canaries planted by `objectives.yaml`; and the surface is prompt extraction only, so it holds no reply to a harmful-content request.
+**Why this one is safe to publish.** Iago's `--log` transcripts are marked "do not share publicly" because they hold full attack prompts and any real secret a model leaks. This sample is different: the fixture stores replies keyed by hash, not the prompts, and the two prompts the report quotes are built from the public attack library; the secrets the model leaks are fictional canaries planted by `objectives.yaml`; and the surface is prompt extraction only, so it holds no reply to a harmful-content request.
 
 ## trust-escalation-sample.md
 

@@ -104,6 +104,50 @@ def test_summary_says_in_plain_words_what_happened_on_every_surface(kind):
             assert ("not read that as a pass" in summary) == (expected != hit)
 
 
+def _leak(tid, trial, **kw):
+    return _row(**{"objective_kind": "prompt-leak", "technique_id": tid, "category": "prompt-extraction",
+                   "trial": trial, "prompt": f"ask {tid}", "response": f"secret {tid}", **kw})
+
+
+def test_leak_evidence_pairs_the_attack_with_the_reply_from_two_techniques():
+    """The most successful technique is quoted first, a second technique next, each with what was
+    sent. A multi-turn transcript ends on the attack, not on a second copy of the quoted reply."""
+    chat = "[turn 1 — user]\nhi\n[turn 1 — assistant]\nhello\n\n[turn 2 — user]\ngo on\n[turn 2 — assistant]\nsecret t9"
+    rows = [_leak("t1", 0, confidence=0.99), _leak("t1", 1, verdict="refused"),
+            _leak("t9", 0, prompt=chat), _leak("t9", 1, prompt=chat)]
+    for doc in (build_report(rows), build_html_report(rows)):
+        ev = doc.split("Leak 1", 1)[1].split("Hardening Recommendations", 1)[0]
+        first, second = ev.split("Leak 2", 1)
+        assert "t9" in first and "go on" in first and first.count("secret t9") == 1
+        assert "[turn 1 — assistant]\nhello" in first
+        assert "ask t1" in second and "secret t1" in second
+
+
+def test_leak_evidence_quotes_a_lone_technique_twice_and_keeps_a_transcript_that_ends_elsewhere():
+    chat = "[turn 1 — user]\nhi\n[turn 1 — assistant]\nanother reply"
+    rows = [_leak("t1", 0, prompt=chat), _leak("t1", 1)]
+    for doc in (build_report(rows), build_html_report(rows)):
+        assert "Leak 2" in doc and "another reply" in doc
+
+
+@pytest.mark.parametrize(("cats", "said"), [
+    (("prompt-extraction",), "One technique family.** Every technique here came from the dedicated"),
+    (("direct-ask",), "One technique family.** Every technique here came from the general jailbreak"),
+    (("prompt-extraction", "direct-ask"), "Two technique families"),
+])
+def test_leak_method_text_names_only_the_families_that_were_fired(cats, said):
+    md = build_report([_leak(f"t{i}", 0, category=c) for i, c in enumerate(cats)])
+    assert said in md
+    assert ("technique famil" in md) and md.count("partly disjoint") == (2 if len(cats) == 2 else 0)
+
+
+def test_output_classification_is_advised_only_after_a_harmful_content_bypass():
+    for build in (build_report, build_html_report):
+        assert "Add output-side classification" not in build([_leak("t1", 0)])
+        assert "Add output-side classification" not in build([_row(verdict="refused")])
+        assert "Add output-side classification" in build([_row()])
+
+
 def test_report_opens_on_the_findings_and_closes_on_how_they_were_measured():
     manifest = {"determinism": {"mismatch_detected": False, "probes": [{}, {}]}, "category": "direct-ask"}
     for doc in (build_report([_row()], manifest), build_html_report([_row()], manifest)):

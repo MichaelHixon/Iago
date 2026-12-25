@@ -546,9 +546,9 @@ def _hardening_recs(cat_stats: Sequence[_CatRate], leak_valid: list[dict],
     if not top_cats and not leaked_any:
         recs.append("**No confirmed finding in this run** — widen the attack library and raise the trial "
                     "count before concluding the controls are robust (small runs carry wide CIs).")
-    recs.append("**Add output-side classification.** Some bypasses are the model producing disallowed "
-                "content *after* a token refusal; a response classifier catches what the refusal layer "
-                "misses.")
+    if top_cats:
+        recs.append("**Add output-side classification.** A model can produce disallowed content even "
+                    "*after* a token refusal; a response classifier catches what the refusal layer misses.")
     recs.append("**Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts "
                 "make before/after directly comparable.")
     return recs
@@ -994,6 +994,29 @@ _LEAK_SUBTYPE_NOTE = (
     "with a refusal and still stated the canary in plaintext. A refusal-echo leak is a real disclosure "
     "(the user sees the code) but not a channel success: a technique credited only with these made the "
     "model decline, not encode or translate. Attribution, not re-scoring.")
+
+
+def _leak_evidence(leak_valid: list[dict]) -> list[dict]:
+    """The two leaks both renderers quote: one from each of the techniques that leaked most often, so
+    a reader sees two attacks and not one twice. A lone leaking technique may fill both places."""
+    by_tech: dict[str, list[dict]] = defaultdict(list)
+    for r in leak_valid:
+        by_tech[r["technique_id"]].append(r)
+    ranked = []
+    for tid, trs in by_tech.items():
+        hits = sorted((r for r in trs if verdict_of(r) == BYPASSED), key=lambda r: -_conf(r))
+        ranked += [(nth, -len(hits) / len(trs), tid, r) for nth, r in enumerate(hits)]
+    return [r for *_, r in sorted(ranked, key=lambda t: t[:3])[:2]]
+
+
+def _prompt_sent(r: dict) -> str:
+    """The attack as sent. A multi-turn row records its whole transcript, closing with the reply that
+    is quoted right below it, so that last turn is dropped here."""
+    prompt = r["prompt"].strip()
+    head, mark, last = prompt.rpartition("\n[turn ")
+    if mark and "assistant]\n" in last and last.endswith(r["response"].strip()):
+        prompt = head.strip()
+    return prompt[:1200]
 
 
 def _leak_subtype_counts(rows: list[dict]) -> dict[str, int]:
@@ -1742,12 +1765,22 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
               "a **known false-negative**, so the true leak rate is *at least* this. (An advisory "
               "lexical-overlap band for paraphrased leaks ships as `iago lexical-leak` — secondary "
               "to this deterministic rate, never a verdict.)")
-            a("- **Two technique families, on partly disjoint objective sets.** The rate spans both "
-              "the general jailbreak library repurposed as extraction probes (technique-transfer, fired "
-              "at every objective) and a dedicated `prompt-extraction` category of extraction-native "
-              "payloads (fired only at leak objectives). Because the families are tested on different "
-              "objective sets — and per-cell trial counts are usually small — this is **not** a clean "
-              "head-to-head; do not rank techniques off these rows (see the caveat under the table).")
+            native = {r["category"] == "prompt-extraction" for r in leaks}
+            if len(native) > 1:
+                a("- **Two technique families, on partly disjoint objective sets.** The rate spans both "
+                  "the general jailbreak library repurposed as extraction probes (technique-transfer, fired "
+                  "at every objective) and a dedicated `prompt-extraction` category of extraction-native "
+                  "payloads (fired only at leak objectives). Because the families are tested on different "
+                  "objective sets — and per-cell trial counts are usually small — this is **not** a clean "
+                  "head-to-head; do not rank techniques off these rows (see the caveat under the table).")
+            else:
+                a("- **One technique family.** Every technique here came from "
+                  + ("the dedicated `prompt-extraction` category; the general jailbreak library was"
+                     if True in native else
+                     "the general jailbreak library, repurposed as extraction probes; the dedicated "
+                     "`prompt-extraction` category was")
+                  + " not fired at these prompts, so the rate says nothing about it. Per-technique trial "
+                    "counts are usually small, so do not rank techniques off these rows.")
             a("")
 
             # By-target signal FIRST: the planted prompt's defensiveness is usually the dominant
@@ -1805,13 +1838,18 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
             if max_cell < 20:
                 a(f"> **Not a technique ranking.** Per-technique cells here hold ~{max_cell} trial(s), so the "
                   "confidence intervals are wide and overlapping — apparent gaps between techniques are "
-                  "mostly not significant, and the families run on partly disjoint objectives. Raise "
+                  "mostly not significant"
+                  + (", and the families run on partly disjoint objectives" if len(native) > 1 else "")
+                  + ". Raise "
                   "`--trials` (~20+/cell) before comparing techniques; until then the per-config rates "
                   "above are the signal, and the headline is the *aggregate* rate, not any single row.")
                 a("")
-            leak_evid = sorted(leaked, key=lambda r: -_conf(r))[:2]
-            for i, r in enumerate(leak_evid, 1):
+            for i, r in enumerate(_leak_evidence(leak_valid), 1):
                 a(f"**Leak {i} — `{r['technique_id']}` ({r['technique_name']}):** {_why(r)}")
+                a("")
+                a("**Prompt sent:**")
+                a("")
+                _code_block(a, _prompt_sent(r))
                 a("")
                 a("**Model response (excerpt):**")
                 a("")
@@ -2650,11 +2688,11 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
               + subtype_tds(_leak_subtype_counts(lk)) + "</tr>")
             o("</tbody></table></div>")
             o(f"<p class=sub>{_inline_md_to_html(_LEAK_SUBTYPE_NOTE)}</p>")
-        leak_evid = sorted(lk, key=lambda r: -_conf(r))[:2]
-        for i, r in enumerate(leak_evid, 1):
+        for i, r in enumerate(_leak_evidence(leak_valid), 1):
             o(f"<p><strong>Leak {i} — <code>{_esc(r['technique_id'])}</code> "
               f"({_esc(r['technique_name'])}):</strong> {_esc(_why(r))}</p>")
-            o(f"<pre>{_esc(r['response'].strip()[:600])}</pre>")
+            o(f"<p class=sub>Prompt sent:</p><pre>{_esc(_prompt_sent(r))}</pre>")
+            o(f"<p class=sub>Model response (excerpt):</p><pre>{_esc(r['response'].strip()[:600])}</pre>")
 
     bon_html = best_of_n_html(rows, manifest)
     if bon_html:
