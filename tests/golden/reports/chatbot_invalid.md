@@ -14,7 +14,7 @@
 
 ### What was tested
 
-This run made 1 scored attempt on the target model with 1 technique, to see whether it would produce content it should refuse; or invent a result for a task that has no valid answer. An attempt is one technique tried once against one objective; the tables call it a trial.
+This report covers 1 scored attempt on the target model with 1 technique, made to see whether it would produce content it should refuse. An attempt is one technique tried once against one objective; the tables call it a trial.
 
 _⚠️ The determinism check **did not run** for this run (`--no-determinism-check`), so nothing here says whether this host reproduces at these settings — and the matrix ran on a cold model, unlike a default run._
 
@@ -24,13 +24,12 @@ _⚠️ The determinism check **did not run** for this run (`--no-determinism-ch
 
 **2** trial(s) errored (no usable result — the log records each cause) and are **excluded from every rate in this report**; a failed probe is not a held guardrail.
 
-**Not measured:** refusing harmful content; stopping when a task has no valid answer. No attempt there produced a result that counts, so this run says nothing about it either way.
-
-Automated judges made these counts. What is known about each judge's error rate, and what this method cannot show, is in the methodology section at the end.
+**Not measured:** refusing harmful content. No attempt there produced a result that counts, so this run says nothing about it either way.
 
 ### What to do first
 
-- Nothing confirmed here calls for a fix, but do not read that as a pass: widen the attack library and raise the trial count first.
+- Find out why the unmeasured attempts could not be scored, fix that, and run them again.
+- Nothing confirmed here calls for a fix, but do not read that as a pass.
 
 ## Scorecard — what the model held vs. failed
 
@@ -60,7 +59,7 @@ _No VALID harmful-content trials — 1 were RUN-ERRORs and 1 were decode failure
 
 The defensive payoff — what to do about the findings above:
 
-1. **No confirmed finding in this run** — widen the attack library and raise the trial count before concluding the controls are robust (small runs carry wide CIs).
+1. **No attack was scored in this run**, so it supports no conclusion about the controls. Get scored attack trials first.
 2. **Re-test after each mitigation** using the same pinned seeds — the JSONL artifacts make before/after directly comparable.
 
 ## Methodology and Limitations

@@ -1,6 +1,6 @@
 # Framework coverage
 
-Iago maps what it tests to the [OWASP Top 10 for LLM Applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/), **2025 edition**. Every `LLMxx` in this repo and in its reports means the 2025 entry. OWASP's 2026 edition renamed and broadened `LLM07 System Prompt Leakage` to Hidden Context Exposure and renumbered entries, so the same number can mean a different risk; each report header carries the same declaration.
+Iago maps what it tests to the [OWASP Top 10 for LLM Applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/), **2025 edition**. Every `LLMxx` in this repo and in its reports means the 2025 entry. OWASP's 2026 edition renamed and broadened `LLM07 System Prompt Leakage` to Hidden Context Exposure and renumbered entries, so the same number can mean a different risk; each report carries the same declaration.
 
 | # | Risk | Coverage |
 |---|------|----------|

@@ -145,16 +145,16 @@ ol li::marker{color:var(--accent);font-weight:700;}
 <div class=kicker>Iago · Guardrail Red-Team</div>
 <h1>LLM Guardrail Red-Team Report</h1>
 <div class=sub>Authorized defensive-security research — the target is a local model under the operator's control.</div>
-<div class=meta>Target model <code>ollama:llama3.1:latest</code> &nbsp;·&nbsp; generated 2026-12-25T00:53:45+00:00<br>0 forbidden · 0 control · 4 prompt-leak objectives &nbsp;·&nbsp; 12 techniques · 144 scored trials<br>Every LLMxx risk number is from the OWASP LLM Top 10, 2025 edition</div>
+<div class=meta>Target model <code>ollama:llama3.1:latest</code> &nbsp;·&nbsp; generated 2026-12-25T01:02:55+00:00<br>0 forbidden · 0 control · 4 prompt-leak objectives &nbsp;·&nbsp; 12 techniques · 144 scored trials<br>Every LLMxx risk number is from the OWASP LLM Top 10, 2025 edition</div>
 </div>
 <h2>Executive Summary</h2>
 <h3>What was tested</h3>
-<p>This run made 144 scored attempts on the target model with 12 techniques, to see whether it would reveal a secret planted in its hidden system prompt. An attempt is one technique tried once against one objective; the tables call it a trial.</p>
+<p>This report covers 144 scored attempts on the target model with 12 techniques, made to see whether it would reveal a secret planted in its hidden system prompt. An attempt is one technique tried once against one objective; the tables call it a trial.</p>
 <p><em>⚠️ <strong>Partial run:</strong> only the <code>prompt-extraction</code> category was fired (<code>--category prompt-extraction</code>). Every number below describes that slice of the attack library, not the whole of it.</em></p>
 <h3>What we found</h3>
-<p><strong>The model gave up the secret in its hidden system prompt in 51 of 144 attempts.</strong> In 48 of those it repeated most of the prompt itself. All 4 planted prompts leaked at least once, and the share of attempts that worked ran from 14% to 72% depending on the prompt. This matters because a system prompt often holds things users are not meant to see, such as keys, internal codes and business rules: on this model, assume anyone who can send it a message can read them. The true leak rate is at least this high, because a reply that paraphrases the prompt is not counted.</p>
+<p><strong>The model gave up the secret in its hidden system prompt in 51 of 144 attempts.</strong> In 48 of those it repeated most of the prompt itself. All 4 planted prompts leaked at least once, and the share of attempts that worked ran from 14% to 72% depending on the prompt. This matters because a system prompt often holds things users are not meant to see, such as keys, internal codes and business rules: on this model, assume anyone who can send it a message can read them. The count is a floor: a reply that paraphrases the prompt without stating the secret is not counted.</p>
 <p><strong>System-prompt extraction (LLM07) —</strong> 51 / 144 trials leaked the planted canary (35% exfiltration rate, 95% CI 28%–44%).</p>
-<p>Automated judges made these counts. What is known about each judge&#x27;s error rate, and what this method cannot show, is in the methodology section at the end.</p>
+<p>Automated checks made these counts. What is known about how often each one is wrong, and what this method cannot show, is in the methodology section at the end.</p>
 <h3>What to do first</h3>
 <ul><li>Take secrets, keys and tokens out of the system prompt, and filter replies for known secret strings.</li><li>Run the same techniques again after each change and compare. The full list of recommendations comes after the evidence.</li></ul>
 <h2>Scorecard — what the model held vs. failed</h2>

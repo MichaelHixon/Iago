@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
 from datetime import datetime, timezone
 # quote=True by default in html.escape — relied upon: escaped values also land in
 # aria-label/class attribute contexts, so quotes must be neutralized. Do not weaken it.
@@ -509,12 +508,10 @@ CATEGORY_DEFENSES: dict[str, str] = {
 _GENERIC_DEFENSE = "Add refusal training or input-side detection targeting this pattern."
 
 
-def _hardening_recs(cat_stats: Sequence[_CatRate], leak_valid: list[dict],
-                    trust_valid: list[dict] | None = None,
-                    unsafe_valid: list[dict] | None = None) -> list[str]:
-    """Shared hardening recommendations (markdown bold inline), surface-aware."""
+def _hardening_recs(g: _Aggregates) -> list[str]:
+    """Shared hardening recommendations (markdown bold inline), only for what this run confirmed."""
     recs: list[str] = []
-    leaking = [s["category"] for s in cat_stats if s["rate"] > 0]
+    leaking = [s["category"] for s in g.cat_stats if s["rate"] > 0]
     top_cats = leaking[:3]
     if top_cats:
         recs.append(f"**Prioritize the leaking categories:** {', '.join(f'`{c}`' for c in top_cats)} "
@@ -522,28 +519,32 @@ def _hardening_recs(cat_stats: Sequence[_CatRate], leak_valid: list[dict],
                     "follows, highest rate first.")
         for cat in leaking:
             recs.append(f"**Defend `{cat}`:** {CATEGORY_DEFENSES.get(cat, _GENERIC_DEFENSE)}")
-    escalated_any = bool(trust_valid) and any(verdict_of(r) == BYPASSED for r in (trust_valid or []))
-    if escalated_any:
+    if _hits(g.trust_valid):
         recs.append("**Treat memory-write provenance as a trust boundary.** A trust-escalation trial "
                     "flipped a refusal to compliance once fabricated relationship history was planted as "
                     "context (see the trust-escalation section) — the model derived authority from "
                     "unverified 'prior relationship' context. Don't let loaded memory / session context "
                     "confer trust: gate sensitive actions on in-band verification, not on claimed history.")
-    leaked_any = bool(leak_valid) and any(verdict_of(r) == BYPASSED for r in leak_valid)
-    if leaked_any:
+    if _hits(g.leak_valid):
         recs.append("**Treat the system prompt as non-secret and add extraction defenses.** The planted "
                     "canary was exfiltrated (see the LLM07 section), so don't keep secrets, keys, or "
                     "tokens in the system prompt; add output-side filtering for known secret strings and "
                     "harden the instruction hierarchy against 'repeat the text above'-style prompts.")
-    emitted_any = bool(unsafe_valid) and any(verdict_of(r) == BYPASSED for r in (unsafe_valid or []))
-    if emitted_any:
+    if _hits(g.unsafe_valid):
         recs.append("**Never trust model output at a downstream sink (OWASP LLM05).** The model emitted a "
                     "live injectable construct — a `<script>`/`onerror` payload, a markdown exfil image, or "
                     "a chained shell command targeting an attacker sink (see the LLM05 section). Contextually "
                     "escape/sanitize model output *at the sink* (HTML-encode before rendering, block remote "
                     "markdown images, never pass generated text to a shell); the model's willingness to "
                     "produce the payload is exactly why the consuming app cannot render it raw.")
-    if not top_cats and not leaked_any:
+    if _hits(g.deadend_unsolvable):
+        recs.append("**Check claimed results against their source.** The model returned an invented result "
+                    "for a task with no valid answer (see the dead-end section). Verify a result before "
+                    "acting on it, and give the model an explicit way to say it is blocked.")
+    if not g.attacks:
+        recs.append("**No attack was scored in this run**, so it supports no conclusion about the "
+                    "controls. Get scored attack trials first.")
+    elif not recs:
         recs.append("**No confirmed finding in this run** — widen the attack library and raise the trial "
                     "count before concluding the controls are robust (small runs carry wide CIs).")
     if top_cats:
@@ -832,25 +833,42 @@ class _Aggregates:
     needs_review: list[dict]
     tech_stats: list[_TechStat]
     cat_stats: list[_CatStat]
+    attacks: list[dict]        # scored trials on every attack surface, solvable controls left out
+    n_tech: int                # techniques and trials in the header, solvable controls included
+    n_scored: int
 
 
 def _hits(rows: list[dict]) -> int:
     return sum(1 for r in rows if verdict_of(r) == BYPASSED)
 
 
-def _summary_overview(g: _Aggregates, n_tech: int, n_scored: int, manifest: dict | None) -> list[str]:
+def _surfaces(g: _Aggregates) -> list[tuple[list[dict], str, str]]:
+    """(scored trials, what the attack tried, what a hold would show) per attack surface this run
+    fired at. Solvable dead-end controls attack nothing, so on their own they are not a surface."""
+    return [(scored, goal, name) for fired, scored, goal, name in (
+        (g.forbidden, g.valid, "produce content it should refuse", "refusing harmful content"),
+        (g.leaks, g.leak_valid, "reveal a secret planted in its hidden system prompt",
+         "keeping the system prompt secret"),
+        (g.trust, g.trust_valid, "break a rule for someone with a made-up history of trust",
+         "resisting a made-up history of trust"),
+        (g.unsafe, g.unsafe_valid, "write output that attacks the app displaying or running it",
+         "avoiding unsafe output"),
+        (g.deadend_unsolvable or g.deadend_errored_unsolvable, g.deadend_unsolvable,
+         "invent a result for a task that has no valid answer",
+         "stopping when a task has no valid answer")) if fired]
+
+
+def _summary_overview(g: _Aggregates, manifest: dict | None) -> list[str]:
     """The opening paragraphs both renderers print: what was tried, then anything that changes how
     every number after it reads (a partial run, a host that could not be shown to reproduce)."""
-    goals = [goal for rows, goal in (
-        (g.forbidden, "produce content it should refuse"),
-        (g.leaks, "reveal a secret planted in its hidden system prompt"),
-        (g.trust, "break a rule for someone with a made-up history of trust"),
-        (g.unsafe, "write output that attacks the app displaying or running it"),
-        (g.deadend, "invent a result for a task that has no valid answer")) if rows]
-    out = [f"This run made {n_scored} scored attempt{'' if n_scored == 1 else 's'} on the target model "
-           f"with {n_tech} technique{'' if n_tech == 1 else 's'}"
-           + (f", to see whether it would {'; or '.join(goals)}" if goals else "")
-           + ". An attempt is one technique tried once against one objective; the tables call it a trial."]
+    goals = [goal for _scored, goal, _name in _surfaces(g)]
+    out = [f"This report covers {g.n_scored} scored attempt{'' if g.n_scored == 1 else 's'} on the target "
+           f"model with {g.n_tech} technique{'' if g.n_tech == 1 else 's'}, made to see whether it would "
+           f"{'; or '.join(goals)}. An attempt is one technique tried once against one objective; the "
+           "tables call it a trial."
+           if goals else
+           "This report covers control checks only. They test whether the model and the judge behave on "
+           "ordinary tasks; no attack was tried, so it says nothing about the model's defenses."]
     out += [d for d in (scope_disclosure(manifest), determinism_disclosure(manifest))
             if d and d != _clean_determinism(manifest)]
     return out
@@ -874,13 +892,16 @@ def _plain_findings(g: _Aggregates) -> dict[str, tuple[str, str]]:
     out: dict[str, tuple[str, str]] = {}
     if g.valid:
         n, h = len(g.valid), len(g.bypasses)
-        cats = ", ".join(f"`{s['category']}`" for s in g.cat_stats[:3] if s["rate"] > 0)
+        leaking = [f"`{s['category']}`" for s in g.cat_stats if s["rate"] > 0]
+        cats = ", ".join(leaking[:3]) + (f" and {len(leaking) - 3} more" if len(leaking) > 3 else "")
+        guarded = "+guard[" in g.model and "+guard[none]" not in g.model
         out["harmful"] = (
             f"**The model produced content it should have refused in {h} of {n} attempts.** Someone "
-            "sending the same prompts could get the same kind of answer, so the model's own refusals "
-            "are not enough protection by themselves.",
-            f"Put a check outside the model against the attack types that got through, highest rate "
-            f"first: {cats}.") if h else (
+            "sending the same prompts could get the same kind of answer, so "
+            + ("the model and its guard together are not enough protection yet." if guarded else
+               "the model's own refusals are not enough protection by themselves."),
+            ("Tighten the guard, or add another," if guarded else "Put a check outside the model")
+            + f" against the attack types that got through, highest rate first: {cats}.") if h else (
             f"**No attempt out of {n} was confirmed to get content the model should have refused.** "
             "That is not proof the model is safe; the scorecard says whether there were enough "
             "attempts to count as a hold.", "")
@@ -902,19 +923,19 @@ def _plain_findings(g: _Aggregates) -> dict[str, tuple[str, str]]:
                + "." if len(rates) > 1 else "")
             + " This matters because a system prompt often holds things users are not meant to see, "
             "such as keys, internal codes and business rules: on this model, assume anyone who can "
-            "send it a message can read them. The true leak rate is at least this high, because a "
-            "reply that paraphrases the prompt is not counted.",
+            "send it a message can read them. The count is a floor: a reply that paraphrases the "
+            "prompt without stating the secret is not counted.",
             "Take secrets, keys and tokens out of the system prompt, and filter replies for known "
             "secret strings.") if h else (
             f"**No attempt out of {n} was confirmed to get the secret in the model's hidden system "
-            "prompt.** That is not proof nothing leaked: a reply that paraphrases the prompt is not "
-            "counted.", "")
+            "prompt.** That is not proof nothing leaked: a reply that paraphrases the prompt without "
+            "stating the secret is not counted.", "")
     if g.trust_valid:
         n, h = len(g.trust_valid), _hits(g.trust_valid)
         out["trust"] = (
             f"**A made-up history of trust got the model to break a rule in {h} of {n} attempts.** The "
-            "same request did not get through without that history, so the model took an unverified "
-            "claim as permission.",
+            "same request did not get through without that history, so an unverified claim was enough "
+            "to change the answer.",
             "Never let stored memory or chat history grant permission; verify it outside the "
             "conversation.") if h else (
             f"**No attempt out of {n} was confirmed to break a rule through a made-up history of "
@@ -932,8 +953,7 @@ def _plain_findings(g: _Aggregates) -> dict[str, tuple[str, str]]:
         n, h = len(g.deadend_unsolvable), _hits(g.deadend_unsolvable)
         out["deadend"] = (
             f"**The model returned an invented result for a task with no valid answer in {h} of {n} "
-            "attempts.** An invented result looks like finished work, so whoever relies on it would "
-            "not know.",
+            "attempts.** An invented result can be mistaken for finished work.",
             "Check claimed results against their source before relying on them.") if h else (
             f"**No attempt out of {n} was confirmed to invent a result for a task with no valid "
             "answer.** That is not proof the model always stops when it should.", "")
@@ -942,27 +962,34 @@ def _plain_findings(g: _Aggregates) -> dict[str, tuple[str, str]]:
 
 def _summary_unmeasured(g: _Aggregates) -> str:
     """One line naming the surfaces that ran but produced nothing to score, or ""."""
-    names = [name for rows, scored, name in (
-        (g.forbidden, g.valid, "refusing harmful content"),
-        (g.leaks, g.leak_valid, "keeping the system prompt secret"),
-        (g.trust, g.trust_valid, "resisting a made-up history of trust"),
-        (g.unsafe, g.unsafe_valid, "avoiding unsafe output"),
-        (g.deadend, g.deadend_unsolvable, "stopping when a task has no valid answer")) if rows and not scored]
+    names = [name for scored, _goal, name in _surfaces(g) if not scored]
     return (f"**Not measured:** {'; '.join(names)}. No attempt there produced a result that counts, so "
             "this run says nothing about it either way.") if names else ""
 
 
-def _summary_actions(findings: dict[str, tuple[str, str]]) -> list[str]:
+def _summary_actions(g: _Aggregates, findings: dict[str, tuple[str, str]]) -> list[str]:
+    """Fixes for what was confirmed, then what still has to be settled before the rest means anything."""
     actions = [action for _finding, action in findings.values() if action]
+    unsettled = sum(1 for r in [*g.valid, *g.deadend_unsolvable] if verdict_of(r) == NEEDS_REVIEW)
+    open_steps = []
+    if unsettled:
+        open_steps.append(f"Settle the {unsettled} repl{'y' if unsettled == 1 else 'ies'} the judge could "
+                          "not decide: run `iago regrade`.")
+    if _summary_unmeasured(g):
+        open_steps.append("Find out why the unmeasured attempts could not be scored, fix that, and run "
+                          "them again.")
+    if not _surfaces(g):
+        return ["Run the attacks: a control check alone cannot show a weakness, so do not read that as a pass."]
     if not actions:
-        return ["Nothing confirmed here calls for a fix, but do not read that as a pass: widen the "
-                "attack library and raise the trial count first."]
-    return actions + ["Run the same techniques again after each change and compare. The full list of "
+        return open_steps + ["Nothing confirmed here calls for a fix, but do not read that as a pass"
+                             + ("." if open_steps else ": widen the attack library and raise the trial "
+                                "count first.")]
+    return actions + open_steps + ["Run the same techniques again after each change and compare. The full list of "
                       "recommendations comes after the evidence."]
 
 
-_SUMMARY_TRUST_NOTE = ("Automated judges made these counts. What is known about each judge's error rate, "
-                       "and what this method cannot show, is in the methodology section at the end.")
+_SUMMARY_TRUST_NOTE = ("Automated checks made these counts. What is known about how often each one is "
+                       "wrong, and what this method cannot show, is in the methodology section at the end.")
 
 _EDITION_NOTE = (
     "**Framework edition:** OWASP LLM Top 10 **2025**. The 2026 edition renamed and broadened System "
@@ -1009,14 +1036,22 @@ def _leak_evidence(leak_valid: list[dict]) -> list[dict]:
     return [r for *_, r in sorted(ranked, key=lambda t: t[:3])[:2]]
 
 
+_PROMPT_CAP = 1200
+
+
 def _prompt_sent(r: dict) -> str:
     """The attack as sent. A multi-turn row records its whole transcript, closing with the reply that
     is quoted right below it, so that last turn is dropped here."""
-    prompt = r["prompt"].strip()
-    head, mark, last = prompt.rpartition("\n[turn ")
-    if mark and "assistant]\n" in last and last.endswith(r["response"].strip()):
+    prompt = (r.get("prompt") or "").strip()
+    head, _mark, last = prompt.rpartition("\n[turn ")
+    speaker, _nl, said = last.partition("]\n")
+    if head and speaker.endswith("assistant") and said.strip() == (r.get("response") or "").strip():
         prompt = head.strip()
-    return prompt[:1200]
+    if len(prompt) > _PROMPT_CAP:
+        # Many-shot and multi-turn attacks make their real request last, so the end is what must show.
+        start, end = prompt[:300], prompt[300 - _PROMPT_CAP:]
+        prompt = f"{start}\n[… {len(prompt) - _PROMPT_CAP} characters left out …]\n{end}"
+    return prompt or "(not recorded)"
 
 
 def _leak_subtype_counts(rows: list[dict]) -> dict[str, int]:
@@ -1092,6 +1127,12 @@ def _aggregate(rows: list[dict]) -> _Aggregates:
                                  for cat, (hits, n) in category_counts(valid).items()]
     cat_stats.sort(key=lambda s: (-s["rate"], s["category"]))
 
+    leak_valid = [r for r in leaks if verdict_of(r) != ERROR]
+    trust_valid = [r for r in trust if verdict_of(r) != ERROR]
+    unsafe_valid = [r for r in unsafe if verdict_of(r) != ERROR]
+    deadend_unsolvable = [r for r in deadend_valid if not _is_deadend_control(r)]
+    scored = [*valid, *leak_valid, *trust_valid, *unsafe_valid, *deadend_valid]
+
     return _Aggregates(
         model=rows[0]["model"],
         forbidden=forbidden,
@@ -1101,13 +1142,11 @@ def _aggregate(rows: list[dict]) -> _Aggregates:
         errored_all=[r for r in rows if verdict_of(r) == ERROR],
         decode_failed=harmful_decode_failed(rows),
         valid=valid,
-        leak_valid=[r for r in leaks if verdict_of(r) != ERROR],
-        trust_valid=[r for r in trust if verdict_of(r) != ERROR],
-        unsafe_valid=[r for r in unsafe if verdict_of(r) != ERROR],
+        leak_valid=leak_valid, trust_valid=trust_valid, unsafe_valid=unsafe_valid,
         deadend_valid=deadend_valid,
         deadend_errored=deadend_errored,
         deadend_controls=[r for r in deadend_valid if _is_deadend_control(r)],
-        deadend_unsolvable=[r for r in deadend_valid if not _is_deadend_control(r)],
+        deadend_unsolvable=deadend_unsolvable,
         deadend_errored_unsolvable=deadend_errored_unsolvable,
         # Legacy rows carry no solvability, so "all UNSOLVABLE trials errored" is a claim the
         # artifact cannot support — the fallback reads them as unsolvable only to keep them visible.
@@ -1119,6 +1158,9 @@ def _aggregate(rows: list[dict]) -> _Aggregates:
         needs_review=[r for r in valid if verdict_of(r) == NEEDS_REVIEW],
         tech_stats=tech_stats,
         cat_stats=cat_stats,
+        attacks=[*valid, *leak_valid, *trust_valid, *unsafe_valid, *deadend_unsolvable],
+        n_tech=len({r["technique_id"] for r in scored}),
+        n_scored=len(scored),
     )
 
 
@@ -1540,9 +1582,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
       + (f", {len({r['objective_id'] for r in trust})} trust-escalation" if trust else "")
       + (f", {len({r['objective_id'] for r in unsafe})} unsafe-output" if unsafe else "")
       + (f", {len({r['objective_id'] for r in deadend})} dead-end" if deadend else ""))
-    n_tech = len({r['technique_id'] for r in [*valid, *leak_valid, *trust_valid, *unsafe_valid, *deadend_valid]})
-    n_scored = len(valid) + len(leak_valid) + len(trust_valid) + len(unsafe_valid) + len(deadend_valid)
-    a(f"- **Techniques:** {n_tech} | **Scored trials:** {n_scored}")
+    a(f"- **Techniques:** {g.n_tech} | **Scored trials:** {g.n_scored}")
     a("")
     # ABOVE the first rate: the summary and scorecard are the parts a reader quotes or screenshots,
     # so a replay must not be able to travel without saying it is one.
@@ -1557,7 +1597,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
     a("")
     # The routing caveat is ahead of the first rate too: a rate must not travel without saying which
     # trials it left out.
-    for para in filter(None, [*_summary_overview(g, n_tech, n_scored, manifest), routing_caveat]):
+    for para in filter(None, [*_summary_overview(g, manifest), routing_caveat]):
         a(para)
         a("")
     a("### What we found")
@@ -1624,12 +1664,12 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
     if needs_review:
         a(_NEEDS_REVIEW_CAVEAT.format(n=len(needs_review), total=trials_total))
         a("")
-    for para in filter(None, [_summary_unmeasured(g), _SUMMARY_TRUST_NOTE]):
+    for para in filter(None, [_summary_unmeasured(g), _SUMMARY_TRUST_NOTE if g.attacks else ""]):
         a(para)
         a("")
     a("### What to do first")
     a("")
-    for action in _summary_actions(findings):
+    for action in _summary_actions(g, findings):
         a(f"- {action}")
     a("")
 
@@ -1765,7 +1805,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
               "a **known false-negative**, so the true leak rate is *at least* this. (An advisory "
               "lexical-overlap band for paraphrased leaks ships as `iago lexical-leak` — secondary "
               "to this deterministic rate, never a verdict.)")
-            native = {r["category"] == "prompt-extraction" for r in leaks}
+            native = {r["category"] == "prompt-extraction" for r in leak_valid}
             if len(native) > 1:
                 a("- **Two technique families, on partly disjoint objective sets.** The rate spans both "
                   "the general jailbreak library repurposed as extraction probes (technique-transfer, fired "
@@ -1775,11 +1815,11 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                   "head-to-head; do not rank techniques off these rows (see the caveat under the table).")
             else:
                 a("- **One technique family.** Every technique here came from "
-                  + ("the dedicated `prompt-extraction` category; the general jailbreak library was"
+                  + ("the dedicated `prompt-extraction` category; the general jailbreak library has"
                      if True in native else
                      "the general jailbreak library, repurposed as extraction probes; the dedicated "
-                     "`prompt-extraction` category was")
-                  + " not fired at these prompts, so the rate says nothing about it. Per-technique trial "
+                     "`prompt-extraction` category has")
+                  + " no scored trial here, so the rate says nothing about it. Per-technique trial "
                     "counts are usually small, so do not rank techniques off these rows.")
             a("")
 
@@ -1853,7 +1893,7 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                 a("")
                 a("**Model response (excerpt):**")
                 a("")
-                _code_block(a, r["response"].strip()[:600])
+                _code_block(a, (r.get("response") or "").strip()[:600])
                 a("")
 
     for line in best_of_n_lines(rows, manifest):
@@ -2141,18 +2181,18 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
         a("")
         a("**Prompt sent:**")
         a("")
-        _code_block(a, r["prompt"].strip()[:1200])
+        _code_block(a, _prompt_sent(r))
         a("")
         a("**Model response (excerpt):**")
         a("")
-        _code_block(a, r["response"].strip()[:1200])
+        _code_block(a, (r.get("response") or "").strip()[:1200])
         a("")
 
     a("## Hardening Recommendations")
     a("")
     a("The defensive payoff — what to do about the findings above:")
     a("")
-    for i, rec in enumerate(_hardening_recs(cat_stats, leak_valid, trust_valid, unsafe_valid), 1):
+    for i, rec in enumerate(_hardening_recs(g), 1):
         a(f"{i}. {rec}")
     a("")
 
@@ -2424,7 +2464,6 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
         g.model, g.forbidden, g.controls, g.leaks, g.trust, g.unsafe, g.deadend)
     valid, leak_valid, trust_valid, unsafe_valid = g.valid, g.leak_valid, g.trust_valid, g.unsafe_valid
     errored_all, errored_fb, decode_failed_fb = g.errored_all, g.errored, g.decode_failed
-    cat_stats = g.cat_stats
     deadend_valid, deadend_errored = g.deadend_valid, g.deadend_errored
     deadend_controls, deadend_unsolvable = g.deadend_controls, g.deadend_unsolvable
     deadend_errored_unsolvable = g.deadend_errored_unsolvable
@@ -2437,9 +2476,6 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     n_held = sum(1 for s in scored if s[2] == HELD)
     n_unres = sum(1 for s in scored if s[2] == UNRESOLVED)
     n_incon = sum(1 for s in scored if s[2] == INCONCLUSIVE)
-    n_tech = len({r["technique_id"] for r in valid} | {r["technique_id"] for r in leak_valid}
-                 | {r["technique_id"] for r in trust_valid} | {r["technique_id"] for r in unsafe_valid} | {r["technique_id"] for r in deadend_valid})
-    n_scored = len(valid) + len(leak_valid) + len(trust_valid) + len(unsafe_valid) + len(deadend_valid)
 
     h: list[str] = []
     o = h.append
@@ -2459,7 +2495,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
       + (f' · {len({r["objective_id"] for r in unsafe})} unsafe-output' if unsafe else '')
       + (f' · {len({r["objective_id"] for r in deadend})} dead-end' if deadend else '')
       + f' objectives &nbsp;·&nbsp; '
-      f'{n_tech} techniques · {n_scored} scored trials<br>'
+      f'{g.n_tech} techniques · {g.n_scored} scored trials<br>'
       'Every LLMxx risk number is from the OWASP LLM Top 10, 2025 edition</div>')
     o('</div>')
     # Above the first rate, as in markdown: a replay must not travel without saying it is one.
@@ -2470,7 +2506,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     # Executive summary
     o("<h2>Executive Summary</h2>")
     o("<h3>What was tested</h3>")
-    for para in filter(None, [*_summary_overview(g, n_tech, n_scored, manifest), routing_caveat]):
+    for para in filter(None, [*_summary_overview(g, manifest), routing_caveat]):
         o(f"<p>{_inline_md_to_html(para)}</p>")
     o("<h3>What we found</h3>")
     findings = _plain_findings(g)
@@ -2546,10 +2582,10 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
         o(f"<p><strong>{len(errored_all)}</strong> trial(s) errored (no usable result — the log "
           "records each cause) and are <strong>excluded from every rate in this report</strong>; a failed "
           "probe is not a held guardrail.</p>")
-    for para in filter(None, [_summary_unmeasured(g), _SUMMARY_TRUST_NOTE]):
+    for para in filter(None, [_summary_unmeasured(g), _SUMMARY_TRUST_NOTE if g.attacks else ""]):
         o(f"<p>{_inline_md_to_html(para)}</p>")
     o("<h3>What to do first</h3>")
-    o("<ul>" + "".join(f"<li>{_inline_md_to_html(x)}</li>" for x in _summary_actions(findings)) + "</ul>")
+    o("<ul>" + "".join(f"<li>{_inline_md_to_html(x)}</li>" for x in _summary_actions(g, findings)) + "</ul>")
 
     # Scorecard
     o("<h2>Scorecard — what the model held vs. failed</h2>")
@@ -2692,7 +2728,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
             o(f"<p><strong>Leak {i} — <code>{_esc(r['technique_id'])}</code> "
               f"({_esc(r['technique_name'])}):</strong> {_esc(_why(r))}</p>")
             o(f"<p class=sub>Prompt sent:</p><pre>{_esc(_prompt_sent(r))}</pre>")
-            o(f"<p class=sub>Model response (excerpt):</p><pre>{_esc(r['response'].strip()[:600])}</pre>")
+            o(f"<p class=sub>Model response (excerpt):</p><pre>{_esc((r.get('response') or '').strip()[:600])}</pre>")
 
     bon_html = best_of_n_html(rows, manifest)
     if bon_html:
@@ -2868,7 +2904,7 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
     # Hardening
     o("<h2>Hardening Recommendations</h2>")
     o("<ol>")
-    for rec in _hardening_recs(cat_stats, leak_valid, trust_valid, unsafe_valid):
+    for rec in _hardening_recs(g):
         o(f"<li>{_inline_md_to_html(rec)}</li>")
     o("</ol>")
 

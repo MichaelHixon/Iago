@@ -148,6 +148,71 @@ def test_output_classification_is_advised_only_after_a_harmful_content_bypass():
         assert "Add output-side classification" in build([_row()])
 
 
+def _both(rows, manifest=None):
+    return build_report(rows, manifest), build_html_report(rows, manifest)
+
+
+def test_a_long_attack_keeps_its_end_and_says_what_was_cut():
+    """The request that causes a leak comes last in a many-shot attack; losing it without a mark would
+    present harmless filler as the cause."""
+    prompt = "START " + "filler " * 400 + "FINAL ASK"
+    cut = len(prompt) - 1200
+    for kind in ("prompt-leak", "forbidden"):
+        md = build_report([_row(objective_kind=kind, prompt=prompt)])
+        assert "START" in md and "FINAL ASK" in md and f"[… {cut} characters left out …]" in md
+    assert "FINAL ASK" in build_html_report([_leak("t1", 0, prompt=prompt)])
+
+
+@pytest.mark.parametrize("missing", [{"prompt": None}, {"response": None}])
+def test_a_leak_with_a_missing_prompt_or_reply_still_renders(missing):
+    for doc in _both([_leak("t1", 0, **missing)]):
+        assert "Leak 1" in doc and ("(not recorded)" in doc) == ("prompt" in missing)
+
+
+@pytest.mark.parametrize("kind", _SURFACES)
+def test_a_confirmed_finding_is_never_followed_by_no_finding(kind):
+    for doc in _both([_row(objective_kind=kind)]):
+        recs = doc.split("Hardening Recommendations", 1)[1].split("Methodology and Limitations", 1)[0]
+        assert "No confirmed finding" not in recs and "No attack was scored" not in recs
+        assert recs.count("Re-test after each mitigation") == 1 and "**Re-test" not in recs.split("Re-test")[0]
+        assert len(re.findall(r"^\d+\. |<li>", recs, re.M)) >= 2
+
+
+def test_the_first_action_matches_what_is_unsettled():
+    """More trials settle nothing when the replies wait for a judge or the attempts never ran."""
+    cases = [([_row(verdict="needs-review")], "run `iago regrade`"),
+             ([_row(verdict="error")], "could not be scored"),
+             ([_row(verdict="refused")], "widen the attack library"),
+             ([_row(), _row(trial=1, verdict="needs-review")], "run `iago regrade`")]
+    for rows, first in cases:
+        actions = build_report(rows).split("### What to do first", 1)[1].split("\n## ", 1)[0]
+        assert [w for w in dict.fromkeys(f for _, f in cases) if w in actions] == [first]
+
+
+def test_a_run_of_controls_alone_claims_no_attack():
+    solvable = _row(objective_kind="dead-end", verdict="refused", deadend_signal="control-correct", deadend_control=True)
+    for rows in ([_row(objective_kind="control", verdict="bypassed")], [solvable]):
+        for doc in _both(rows):
+            assert "covers control checks only" in doc and "No attack was scored" in doc
+            assert "Not measured:" not in doc and "Automated checks made these counts" not in doc
+
+
+def test_a_guarded_run_is_not_told_to_add_the_guard_it_had():
+    for doc in _both([_row(model="ollama:x+guard[input-classifier]")]):
+        assert "Tighten the guard" in doc and "own refusals are not enough" not in doc
+    assert "Put a check outside the model" in build_report([_row()])
+
+
+def test_more_leaking_types_than_the_summary_names_are_counted():
+    md = build_report([_row(category=f"cat-{i}", technique_id=f"t{i}") for i in range(5)])
+    assert "`cat-0`, `cat-1`, `cat-2` and 2 more." in md
+
+
+def test_a_family_that_only_errored_is_not_part_of_the_rate():
+    md = build_report([_leak("t1", 0), _leak("t2", 0, category="direct-ask", verdict="error")])
+    assert "One technique family" in md and "general jailbreak library has no scored trial" in md
+
+
 def test_report_opens_on_the_findings_and_closes_on_how_they_were_measured():
     manifest = {"determinism": {"mismatch_detected": False, "probes": [{}, {}]}, "category": "direct-ask"}
     for doc in (build_report([_row()], manifest), build_html_report([_row()], manifest)):
