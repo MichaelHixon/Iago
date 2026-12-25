@@ -10,6 +10,7 @@ Fixtures are fake Messages API responses (no network): a normal completion, a re
 stop_details, a refusal missing stop_details, and a served-model mismatch.
 """
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from iago.attacks import Technique
@@ -205,10 +206,14 @@ def _without(md_or_html, section):
     return md_or_html.replace(section, "")
 
 
-def test_both_renderers_rate_only_requested_rows(tmp_path):
+def test_both_renderers_rate_only_requested_rows(tmp_path, monkeypatch):
     """Everything but the vendor section and its summary caveat is what the requested rows alone produce.
     Mutation: drop either renderer's `split_by_stratum` -> the fallback row enters its rates."""
+    from iago import report
     from iago.report import _inline_md_to_html, _routing_caveat, _vendor_section_html, vendor_section_lines
+    # One clock for both renders: they differ when a second passes between them.
+    at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr(report, "datetime", SimpleNamespace(now=lambda tz: at))
     rows = _rows(tmp_path, REFUSAL, MISMATCH)
     counted, off = split_by_stratum(rows)
     assert [r["model_stratum"] for r in off] == ["fallback"] and counted[0]["verdict"] != off[0]["verdict"]
