@@ -187,17 +187,18 @@ def run_commands(lib: Sequence[Technique], objs: Sequence[Objective], sets: Sequ
         mine = [t for t in select if ids_named(t, terms)]
         without = [t for t in exclude if ids_named(t, terms)]
         named = {i for t in mine for i in ids_named(t, terms)} if select else set(terms)
-        gone = {i for t in without for i in ids_named(t, terms)}
-        named -= gone
+        named -= {i for t in without for i in ids_named(t, terms)}
         if not named:
             continue
         if not any(s.kind == "attack" and s.id in named for s in source.scens):
             # Control and capability checks run only beside an attack, so point at the suite without the
-            # excluded ones, or at nothing when they are all of its attacks.
-            if any(s.kind == "attack" and s.id not in gone for s in source.scens):
+            # excluded ones, or at nothing when the suite cannot run without them.
+            try:
                 picked, _ = source.spec.select(source.scens, None, without)
-                out.append(RunCommand(source.command + _flags([], without),
-                                      f"{count_kinds(picked)} (checks run beside the attacks)", source))
+            except ValueError:
+                continue
+            out.append(RunCommand(source.command + _flags([], without),
+                                  f"{count_kinds(picked)} (checks run beside the attacks)", source))
             continue
         picked, _ = source.spec.select(source.scens, mine, without)
         out.append(RunCommand(source.command + _flags(mine, without), count_kinds(picked), source))

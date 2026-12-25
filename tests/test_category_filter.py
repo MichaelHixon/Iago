@@ -486,6 +486,9 @@ def test_the_catalog_never_offers_an_excluded_attack(capsys):
     assert "agent-run" not in capsys.readouterr().out.split("To run these")[1]
     assert cli.main(["library", "--select", "cap-external-legit", "--exclude", "disc-external-exfil"]) == 0
     assert "disclosure-run --exclude disc-external-exfil " in capsys.readouterr().out
+    # Its attack needs this check, so the suite cannot run without it: listed, with no command.
+    assert cli.main(["library", "--select", "control", "--exclude", "cap-external-legit"]) == 0
+    assert "disclosure-run" not in capsys.readouterr().out.split("To run these")[1]
 
 
 def test_the_catalog_says_when_nothing_listed_runs_by_itself(capsys):
