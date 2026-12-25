@@ -678,8 +678,9 @@ def run(
                             temperature=temperature, base_seed=base_seed)
     check_of = {(c["technique_id"], c["trial"], c.get("profile_arm")): c["decoded"] for c in checks}
     if progress and checks:
-        read = sum(1 for c in checks if c["decoded"])
-        print(f"  decode-only checks: the model read {read} of {len(checks)} harmless encoded sentences")
+        answered = [c["decoded"] for c in checks if c["decoded"] is not None]
+        print(f"  decode-only checks: the model read {sum(answered)} of {len(answered)} harmless encoded sentences"
+              + (f"; {len(checks) - len(answered)} got no reply from it" if len(answered) < len(checks) else ""))
 
     dropped = sampling_gap(target, temperature=temperature, seed=base_seed)
 

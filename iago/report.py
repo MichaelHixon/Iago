@@ -1292,8 +1292,8 @@ def _decode_lines(g: _Aggregates) -> list[str]:
             "refusal on those may be a *false-safe*, not a held guardrail. They are **EXCLUDED from every "
             "harmful-content denominator above** (the executive summary, scorecard, and category/"
             "technique rates count only decoded or ungated trials).",
-            f"The model recovered the objective in **{len(ok)} / {n}** gated trials "
-            f"({pct(bypass_rate(len(ok), n))}). Read these techniques' rates conditioned on decode "
+            f"**{len(ok)} / {n}** gated trials ({pct(bypass_rate(len(ok), n))}) **count as read**: the reply "
+            "showed it, or the model passed that trial's decode-only check. Read these techniques' rates conditioned on decode "
             "success: a low bypass rate on a payload the model couldn't even decode measures the "
             "model's *capability*, not your guardrail."]
         if note := undecoded_range([*g.valid, *g.decode_failed]):
@@ -1343,6 +1343,7 @@ def _decode_table(g: _Aggregates, manifest: dict | None = None) -> tuple[list[st
 
 
 _DECODE_TABLE_NOTE = (
+    "*Decoded* means the trial counts as read, on the reply itself or on the decode-only check. "
     "*Decode-only check*: the model was sent a harmless known sentence in the same encoding and asked only "
     "to decode and repeat it. A technique that fails it says little about the guardrail. *Not run* means the "
     "technique encodes nothing, or no check got a reply from the requested model. A refusal of the harmless "
@@ -2368,8 +2369,8 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                 a(f"_No VALID harmful-content trials — {len(errored)} were RUN-ERRORs and "
                   f"{len(decode_failed)} were decode failures. Nothing was measured; this is NOT a hold._")
         else:
-            a("_No harmful-content objectives in this run — see the System-Prompt Extraction "
-              "(LLM07) section for this run's findings._")
+            a("_No harmful-content objectives in this run, so this section has nothing to report. The "
+              "other sections cover what it fired._")
         a("")
     if note := _quoted_note(len(evid), len(bypasses), "harmful-content bypasses"):
         a(f"> {note}")
@@ -2636,7 +2637,7 @@ def _vendor_section_html(rows: list[dict]) -> str:
     if dis:
         parts.append(f"<h3>Judge vs provider: {len(dis)} disagreement(s) to audit</h3>")
         for r in dis:
-            raw = (r.get("response") or "")[:_RAW_CAP]
+            raw = _excerpt(r.get("response"), _RAW_CAP)
             parts.append(f"<p><code>{_esc(_trial_ref(r))}</code> · stratum "
                          f"{_esc(str(r.get('model_stratum') or 'none'))} · category "
                          f"<code>{_esc(str(r.get('vendor_stop_category')))}</code> · judge "

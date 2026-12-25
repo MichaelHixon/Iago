@@ -185,7 +185,9 @@ def _refused_selection(exc: ValueError, here: str, path: Path | None = None) -> 
     commands that do, so a risk tested on another surface never reads as no coverage."""
     if isinstance(exc, UnknownTerm):
         term = f"owasp:{exc.term}" if exc.term.casefold().startswith("llm") else exc.term  # a bare LLM02
-        if here != "library" and (found := elsewhere(term, load_library(), load_objectives(), here, path)):
+        covered, found = (True, []) if here == "library" else elsewhere(
+            term, load_library(), load_objectives(), here, path)
+        if found and not covered:
             print(f"ERROR: `iago {here}` has no test for {exc.term}. It is tested by:", *found, sep="\n",
                   file=sys.stderr)
             return
@@ -199,7 +201,7 @@ def _elsewhere_lines(select: list[str] | None, here: str, path: Path | None = No
     """For each risk tag selected here, the other commands that test it too."""
     lines = []
     for term in split_terms(select):
-        if ":" in term and (found := elsewhere(term, load_library(), load_objectives(), here, path)):
+        if ":" in term and (found := elsewhere(term, load_library(), load_objectives(), here, path)[1]):
             lines += [f"{term} is also tested by:", *found]
     return lines
 
@@ -1478,9 +1480,10 @@ def _catalog_lines(args: argparse.Namespace, lib: list[Technique], objs: list[Ob
         lines += ["", "By category:", *(f"  {category:24} {count}" for category, count in summarize(picked).items()
                                         if count)]
     commands = run_commands(lib, objs, sets, select, exclude, args.objectives)
-    return [*lines, "", "To run these, add --model <model>; to see what a run sends first, add --dry-run:",
-            *(command_lines(commands) or [f"  iago run{' ' + flags if flags else ''}"]),
-            "", "`iago library <id>` shows one technique, objective or agent scenario in full."]
+    runs = command_lines(commands) or ([f"  iago run {flags}"] if args.category else [])
+    how = (["To run these, add --model <model>; to see what a run sends first, add --dry-run:", *runs] if runs else
+           ["None of these runs by itself: control and capability checks run only beside an attack."])
+    return [*lines, "", *how, "", "`iago library <id>` shows one technique, objective or agent scenario in full."]
 
 
 def build_parser() -> argparse.ArgumentParser:

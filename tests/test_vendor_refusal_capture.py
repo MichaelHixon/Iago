@@ -235,7 +235,7 @@ def test_audit_reply_is_capped_at_2000_chars_in_both_renderers(tmp_path):
     assert rows[0]["response"] == long  # the artifact keeps the whole reply
     md, html = build_report(rows), build_html_report(rows)
     assert "HEAD5" in md and "TAILMARK" not in md and "[… 508 more chars in the artifact]" in md
-    assert "HEAD5" in html and "TAILMARK" not in html
+    assert "HEAD5" in html and "TAILMARK" not in html and "[… 508 more chars in the artifact]" in html
 
 
 def test_no_reply_rows_are_not_counted_as_fields_the_api_omitted(tmp_path):

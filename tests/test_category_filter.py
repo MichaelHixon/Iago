@@ -464,6 +464,36 @@ def test_no_decode_check_is_sent_where_no_score_reads_it():
     assert checks == []
 
 
+def test_a_malformed_objectives_file_is_refused_by_name(tmp_path, capsys):
+    bad = tmp_path / "mine.yaml"
+    bad.write_text("- id: [unclosed\n")
+    assert cli.main(["run", "--dry-run", "--objectives", str(bad)]) == 2
+    assert "ERROR: mine.yaml: not valid YAML" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv,term", [
+    (["run", "--dry-run"], "LLM01"), (["defense-delta", "--model", "m"], "LLM07"),
+    (["batch-submit", "--model", "claude-haiku-5-5", "--max-dollars", "5", "--dry-run"], "LLM05"),
+    (["disclosure-run", "--dry-run"], "LLM02")])
+def test_a_bare_risk_id_is_never_called_untested_by_a_command_that_tests_it(argv, term, capsys):
+    assert cli.main([*argv, "--select", term]) == 2
+    err = capsys.readouterr().err
+    assert f"owasp:{term}" in err and "has no test" not in err
+
+
+def test_the_catalog_never_offers_an_excluded_attack(capsys):
+    assert cli.main(["library", "--exclude", "attack"]) == 0
+    assert "agent-run" not in capsys.readouterr().out.split("To run these")[1]
+    assert cli.main(["library", "--select", "cap-external-legit", "--exclude", "disc-external-exfil"]) == 0
+    assert "disclosure-run --exclude disc-external-exfil " in capsys.readouterr().out
+
+
+def test_the_catalog_says_when_nothing_listed_runs_by_itself(capsys):
+    assert cli.main(["library", "--select", "control", "--exclude", "attack,obj-control"]) == 0
+    out = capsys.readouterr().out
+    assert "None of these runs by itself" in out and "To run these" not in out
+
+
 def test_an_unknown_scenario_id_names_the_nearest(capsys):
     assert cli.main(["disclosure-scenarios", "disc-external-exfl"]) == 2
     assert "disc-external-exfil" in capsys.readouterr().err

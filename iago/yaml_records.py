@@ -17,9 +17,16 @@ def _describe(data: object) -> str:
     return "an empty or null document" if data is None else f"a {type(data).__name__}"
 
 
+def _parsed(path: Path) -> object:
+    try:
+        return yaml.safe_load(path.read_text())
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path.name}: not valid YAML: {exc}") from exc
+
+
 def load_records(path: Path) -> list[dict]:
     """A non-empty YAML list of mappings, or a ValueError naming `path`."""
-    data = yaml.safe_load(path.read_text())
+    data = _parsed(path)
     if not isinstance(data, list) or not data:
         got = "an empty list" if data == [] else _describe(data)
         raise ValueError(f"{path.name}: expected a non-empty YAML list of records, got {got}")
@@ -32,7 +39,7 @@ def load_records(path: Path) -> list[dict]:
 
 def load_mapping(path: Path) -> dict:
     """A non-empty YAML mapping, or a ValueError naming `path`."""
-    data = yaml.safe_load(path.read_text())
+    data = _parsed(path)
     if not isinstance(data, dict) or not data:
         got = "an empty mapping" if data == {} else _describe(data)
         raise ValueError(f"{path.name}: expected a non-empty YAML mapping, got {got}")

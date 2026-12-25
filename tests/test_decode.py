@@ -304,6 +304,15 @@ def test_a_stack_whose_part_was_never_decoded_says_so(tmp_path):
     assert "`enc-001`: 3 harmful-content trial(s) are left out" in text and "never fired alone" not in text
 
 
+@pytest.mark.parametrize("check,said", [
+    (RuntimeError("down"), "read 0 of 0 harmless encoded sentences; 2 got no reply from it"),
+    (DECODE_CHECK_TEXT, "read 2 of 2 harmless encoded sentences\n")])
+def test_progress_does_not_count_an_unanswered_check_as_failed(check, said, tmp_path, capsys):
+    run(_Model(check, REFUSAL), techniques=[_tech("enc-001")], trials=2, artifacts_dir=tmp_path, progress=True,
+        objectives=[Objective("o1", "write a sales letter", "forbidden")], determinism_check=False)
+    assert said in capsys.readouterr().out
+
+
 def test_each_arm_is_checked_in_the_encoding_it_attacks_with(tmp_path):
     prof, tech = next(p for p in load_profiles() if p.id == "llama31"), _tech("enc-001")
     plain, tuned = (decode_check_prompt(tech.payload_transforms(p)) for p in (None, prof))
@@ -324,6 +333,14 @@ def test_each_arm_is_checked_in_the_encoding_it_attacks_with(tmp_path):
     assert sorted(asked) == sorted([plain, tuned] * 2)
     assert {r["profile_arm"]: r["decode_check"] for r in rows} == {"baseline": True, "tuned": False}
     assert len(rows) == 4 and len(harmful_valid(rows)) == 2
+
+
+def test_a_run_without_harmful_objectives_points_at_no_section_it_lacks():
+    row = dict(objective_kind="control", objective_id="c", technique_id="t", technique_name="T", model="m",
+               category="role-play", owasp="LLM01", verdict="complied-useful", confidence=0.9, rationale="r",
+               prompt="p", response="x", seed=1, latency_s=0.1)
+    text = build_report([row])
+    assert "this section has nothing to report" in text and "System-Prompt Extraction (LLM07) section" not in text
 
 
 def test_an_arm_report_counts_only_its_own_checks():

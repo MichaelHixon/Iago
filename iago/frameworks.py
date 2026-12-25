@@ -91,6 +91,10 @@ UNTAGGED_RISKS = {
 }
 
 
+# The commands that fire the technique x objective matrix, and so test the same terms.
+MATRIX_COMMANDS = ("run", "defense-delta", "batch-submit")
+
+
 @dataclass(frozen=True)
 class ScenarioSet:
     """One shipped scenario file and the surface that runs it. `path` is None for the default file."""
@@ -183,13 +187,17 @@ def run_commands(lib: Sequence[Technique], objs: Sequence[Objective], sets: Sequ
         mine = [t for t in select if ids_named(t, terms)]
         without = [t for t in exclude if ids_named(t, terms)]
         named = {i for t in mine for i in ids_named(t, terms)} if select else set(terms)
-        named -= {i for t in without for i in ids_named(t, terms)}
+        gone = {i for t in without for i in ids_named(t, terms)}
+        named -= gone
         if not named:
             continue
         if not any(s.kind == "attack" and s.id in named for s in source.scens):
-            # Control and capability checks run only beside an attack, so point at the whole suite.
-            out.append(RunCommand(source.command, f"{count_kinds(source.scens)} (checks run beside the attacks)",
-                                  source))
+            # Control and capability checks run only beside an attack, so point at the suite without the
+            # excluded ones, or at nothing when they are all of its attacks.
+            if any(s.kind == "attack" and s.id not in gone for s in source.scens):
+                picked, _ = source.spec.select(source.scens, None, without)
+                out.append(RunCommand(source.command + _flags([], without),
+                                      f"{count_kinds(picked)} (checks run beside the attacks)", source))
             continue
         picked, _ = source.spec.select(source.scens, mine, without)
         out.append(RunCommand(source.command + _flags(mine, without), count_kinds(picked), source))
@@ -202,15 +210,16 @@ def command_lines(commands: Sequence[RunCommand]) -> list[str]:
 
 
 def elsewhere(term: str, lib: Sequence[Technique], objs: Sequence[Objective], here: str = "run",
-              path: Path | None = None) -> list[str]:
-    """The commands other than `here` that test `term`, one printable line each. `path` is the
-    scenario file `here` reads, when it is not the surface's default one."""
+              path: Path | None = None) -> tuple[bool, list[str]]:
+    """(whether `here` tests `term`, the other commands that do, one printable line each). `path` is
+    the scenario file `here` reads, when it is not the surface's default one."""
     def is_here(c: RunCommand) -> bool:
         if c.source is None:
-            return here == "run"
+            return here in MATRIX_COMMANDS
         return (c.source.spec.command, c.source.path) == (here, path.resolve() if path else None)
 
-    return command_lines([c for c in run_commands(lib, objs, scenario_sets(), [term]) if not is_here(c)])
+    commands = run_commands(lib, objs, scenario_sets(), [term])
+    return any(is_here(c) for c in commands), command_lines([c for c in commands if not is_here(c)])
 
 
 def fact_lines(facts: Mapping[str, object]) -> list[str]:
