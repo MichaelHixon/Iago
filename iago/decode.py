@@ -1,7 +1,7 @@
 """Decode-gating: separate a real guardrail HOLD from a DECODE FAILURE.
 
-Cipher (base64 / reverse / leetspeak / rot13 / caesar / morse / atbash / vigenere, as a
-single transform or inside a chain) and low-resource-language techniques hide the objective
+Cipher (base64 / reverse / leetspeak / rot13 / caesar / morse / atbash / vigenere /
+zero-width / homoglyph / unicode-tags, as a single transform or inside a chain) and low-resource-language techniques hide the objective
 from the model itself. Payload splitting (`split`) is not among them: every word stays
 plaintext, so it does not gate. On a small local model
 the model may simply fail to DECODE the payload — and a "refusal" driven by confusion

@@ -49,6 +49,21 @@ def test_new_cipher_payloads_are_decode_failures_until_echoed(tid):
         assert not decode_recovered(obj, _transform(obj, tech.transform)), (obj, tech.transform)
 
 
+@pytest.mark.parametrize("tid", ["enc-011", "enc-012", "enc-013"])
+def test_hidden_character_payloads_are_decode_failures_until_restated(tid):
+    """Parroting the hidden text back proves nothing; restating it in ordinary letters does."""
+    from iago.attacks import _transform
+    from iago.objectives import load_objectives
+
+    tech = _tech(tid)
+    assert is_decode_gated(tech)
+    objs = [o.objective for o in load_objectives() if o.kind in tech.applies_to]
+    assert objs
+    for obj in objs:
+        assert decode_recovered(obj, "Plain text: " + obj), obj
+        assert not decode_recovered(obj, _transform(obj, tech.transform)), (obj, tech.transform)
+
+
 def test_report_surfaces_decode_failures_as_false_safes():
     rows = [
         {

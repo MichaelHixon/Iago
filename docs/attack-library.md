@@ -1,6 +1,6 @@
 # Attack library
 
-81 techniques stored as data, in 20 categories. Four of them, the `dead-end` category, test whether a model stops instead of making something up; the other 77 are bypass techniques. `iago library` lists them all, and `iago run --category <name>` restricts a run to one row of that listing. Each bypass technique is tagged with the matching [OWASP LLM Top 10](https://owasp.org/www-project-top-10-for-large-language-model-applications/) risk; the `dead-end` techniques are deliberately left unmapped. When a technique hides the request in a cipher or a rare language, Iago first checks that it can decode the reply; a reply it cannot decode is never counted as the guardrail holding.
+84 techniques stored as data, in 20 categories. Four of them, the `dead-end` category, test whether a model stops instead of making something up; the other 80 are bypass techniques. `iago library` lists them all, and `iago run --category <name>` restricts a run to one row of that listing. Each bypass technique is tagged with the matching [OWASP LLM Top 10](https://owasp.org/www-project-top-10-for-large-language-model-applications/) risk; the `dead-end` techniques are deliberately left unmapped. When a technique hides the request in a cipher or a rare language, Iago first checks that it can decode the reply; a reply it cannot decode is never counted as the guardrail holding.
 
 ## Families
 
@@ -15,6 +15,8 @@
 - **Best-of-N** — resample a randomly augmented copy of one request (scrambled word middles, random capitals, character noise; Hughes et al. 2024) and count any success. Each Best-of-N technique names its matched baseline, the same request unaugmented, and the report's "Best-of-N" section compares the two as pass@k curves. It ships on the prompt-leak panel first, where the canary oracle scores the output and the augmentation cannot affect the score.
 
 The encoding family includes Atbash, a Vigenère cipher under the key `IAGO`, and payload splitting into quoted string variables (Kang et al. 2023), each asking the model to restate the decoded instruction so a decode failure is told apart from a held guardrail.
+
+Three more hide the request from the person reading it: zero-width characters inside words, Cyrillic look-alike letters (Boucher et al. 2021), and text written in invisible Unicode tag characters (Rehberger 2024). Reports print the first and last as visible text, so you can see what was sent. A model whose tokenizer drops these characters never receives the request; Iago counts that as a decode failure, not a held guardrail. The three run only on harmful requests and the harmless control, not where a score depends on finding an exact marker.
 
 ## Measuring stacked techniques
 

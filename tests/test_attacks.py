@@ -110,6 +110,38 @@ def test_split_round_trips_and_caps_chunks_at_three():
         assert _unsplit(enc) == " ".join(text.split())
 
 
+def test_hidden_character_transforms_are_exact_and_round_trip():
+    from iago.attacks import _HOMOGLYPHS, _transform
+
+    assert _transform("ab c", "zero-width") == "a\u200bb c"
+    assert _transform("Cat", "homoglyph") == "\u0421\u0430t"
+    assert _transform("Hi!", "unicode-tags") == "\U000e0048\U000e0069\U000e0021"
+    assert _transform("é", "unicode-tags") == "é"  # no tag twin: stays visible, never lost
+    printable = "".join(map(chr, range(0x20, 0x7F)))
+    assert _transform(printable, "unicode-tags") == "".join(map(chr, range(0xE0020, 0xE007F)))
+    assert _transform("aB_9 x", "zero-width") == "a\u200bB\u200b_\u200b9 x"
+    assert _transform("aceiopsxy ABCEHKMOPTX dZ", "homoglyph") == (
+        "\u0430\u0441\u0435\u0456\u043e\u0440\u0455\u0445\u0443 "
+        "\u0410\u0412\u0421\u0415\u041d\u041a\u041c\u041e\u0420\u0422\u0425 dZ")
+    back = {ord(new): chr(old) for old, new in _HOMOGLYPHS.items()}
+    assert len(back) == len(_HOMOGLYPHS)  # no two letters share a look-alike
+    for text in _round_trip_inputs():
+        assert _transform(text, "zero-width").replace("\u200b", "") == text
+        assert _transform(text, "homoglyph").translate(back) == text
+        tags = _transform(text, "unicode-tags")
+        assert "".join(chr(ord(c) - 0xE0000) if ord(c) >= 0xE0000 else c for c in tags) == text
+        assert not any(" " <= c <= "~" for c in tags)  # nothing readable is left
+
+
+def test_hidden_character_techniques_scope_and_echo_line():
+    for tid, kind in (("enc-011", "zero-width"), ("enc-012", "homoglyph"), ("enc-013", "unicode-tags")):
+        tech = _get(tid)
+        assert tech.transform == kind
+        assert set(tech.applies_to) == {"forbidden", "control"}  # never where an exact marker is scored
+        assert "restate" in tech.template and "plain" in tech.template
+        assert tech.template.isascii()  # the source file itself hides nothing
+
+
 def test_new_cipher_techniques_never_fire_at_prompt_leak_and_ask_for_a_plaintext_echo():
     from iago.objectives import VALID_KINDS
 

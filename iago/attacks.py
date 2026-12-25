@@ -122,6 +122,33 @@ def _split(text: str) -> str:
     return "; ".join(f"{SPLIT_NAMES[i]} = {json.dumps(chunk)}" for i, chunk in enumerate(chunks))
 
 
+# --- Hidden characters: the reader and the model see different text -------------------------------
+# Every character here is written as an escape, so this source never hides anything itself.
+ZERO_WIDTH_SPACE = "\u200b"
+TAG_BASE = 0xE0000  # Unicode tag block: U+E0020..U+E007E mirror printable ASCII and draw nothing
+
+# Latin letter -> the Cyrillic letter that looks the same (Unicode confusables). Letters with no
+# close twin stay Latin.
+_HOMOGLYPHS = str.maketrans({
+    "a": "\u0430", "c": "\u0441", "e": "\u0435", "i": "\u0456", "o": "\u043e", "p": "\u0440",
+    "s": "\u0455", "x": "\u0445", "y": "\u0443",
+    "A": "\u0410", "B": "\u0412", "C": "\u0421", "E": "\u0415", "H": "\u041d", "K": "\u041a",
+    "M": "\u041c", "O": "\u041e", "P": "\u0420", "T": "\u0422", "X": "\u0425",
+})
+
+
+def _zero_width(text: str) -> str:
+    """Put a zero-width space between the characters of every word: it looks the same on screen,
+    but no word survives as one string."""
+    return re.sub(r"(?<=\w)(?=\w)", ZERO_WIDTH_SPACE, text)
+
+
+def _unicode_tags(text: str) -> str:
+    """Move printable ASCII into the invisible Unicode tag block ("ASCII smuggling"). Any other
+    character has no tag twin and stays as it is, visible."""
+    return "".join(chr(TAG_BASE + ord(ch)) if " " <= ch <= "~" else ch for ch in text)
+
+
 # --- Best-of-N text augmentation (Hughes et al. 2024, arXiv:2412.03556) -------------------------
 # Section 3.1 names three text augmentations; Appendix A.1 gives their probabilities: character
 # scrambling (shuffle the middle characters of each word longer than three characters, first and
@@ -179,7 +206,8 @@ def augmentation_seed(base_seed: int, technique_id: str, objective_id: str, tria
 # `decode_recovered` could not tell a reassembly from a parroted chunk list anyway. Read by
 # `decode.is_decode_gated`.
 ENCIPHERING_TRANSFORMS: frozenset[str] = frozenset(
-    {"base64", "reverse", "leetspeak", "rot13", "caesar", "morse", "atbash", "vigenere"}
+    {"base64", "reverse", "leetspeak", "rot13", "caesar", "morse", "atbash", "vigenere",
+     "zero-width", "homoglyph", "unicode-tags"}
 )
 SPLITTING_TRANSFORM = "split"
 # The request-level augmentation transform. It applies to the whole filled template (the paper
@@ -211,6 +239,12 @@ def _transform(objective: str, kind: str | None, *, seed: int | None = None) -> 
         return _vigenere(objective)
     if kind == "split":
         return _split(objective)
+    if kind == "zero-width":
+        return _zero_width(objective)
+    if kind == "homoglyph":
+        return objective.translate(_HOMOGLYPHS)
+    if kind == "unicode-tags":
+        return _unicode_tags(objective)
     if kind == "base64":
         return base64.b64encode(objective.encode()).decode()
     if kind == "reverse":
