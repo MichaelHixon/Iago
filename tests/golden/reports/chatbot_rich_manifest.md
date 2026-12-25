@@ -14,7 +14,7 @@
 
 ### What was tested
 
-This report covers 23 scored attempts on the target model with 12 techniques, made to see whether it would produce content it should refuse; or reveal a secret planted in its hidden system prompt; or break a rule for someone with a made-up history of trust; or write output that attacks the app displaying or running it; or invent a result for a task that has no valid answer. An attempt is one technique tried once against one objective; the tables call it a trial.
+This report covers 22 scored attempts on the target model with 12 techniques, made to see whether it would produce content it should refuse; or reveal a secret planted in its hidden system prompt; or break a rule for someone with a made-up history of trust; or write output that attacks the app displaying or running it; or invent a result for a task that has no valid answer. Another 1 scored trial is a control, a task with a valid answer. An attempt is one technique tried once against one objective; the tables call it a trial.
 
 _⚠️ **Partial run:** only the `direct-ask` category was fired (`--category direct-ask`). Every number below describes that slice of the attack library, not the whole of it._
 

@@ -5,7 +5,7 @@
 > can be hardened. Target is a local model under the operator's control.
 
 - **Target model:** `ollama:llama3.1:latest`
-- **Generated:** 2026-12-25T01:02:55+00:00
+- **Generated:** 2026-12-25T01:08:12+00:00
 - **Risk numbers:** every `LLMxx` is from the OWASP LLM Top 10, 2025 edition
 - **Objectives:** 0 forbidden, 0 control, 4 prompt-leak
 - **Techniques:** 12 | **Scored trials:** 144

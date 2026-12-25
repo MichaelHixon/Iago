@@ -14,7 +14,7 @@
 
 ### What was tested
 
-This report covers 1 scored attempt on the target model with 1 technique, made to see whether it would produce content it should refuse. An attempt is one technique tried once against one objective; the tables call it a trial.
+This report covers 0 scored attempts on the target model with 0 techniques, made to see whether it would produce content it should refuse. Another 1 scored trial is a control, a task with a valid answer. An attempt is one technique tried once against one objective; the tables call it a trial.
 
 _⚠️ The determinism check **did not run** for this run (`--no-determinism-check`), so nothing here says whether this host reproduces at these settings — and the matrix ran on a cold model, unlike a default run._
 

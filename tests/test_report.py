@@ -130,15 +130,25 @@ def test_leak_evidence_quotes_a_lone_technique_twice_and_keeps_a_transcript_that
         assert "Leak 2" in doc and "another reply" in doc
 
 
-@pytest.mark.parametrize(("cats", "said"), [
-    (("prompt-extraction",), "One technique family.** Every technique here came from the dedicated"),
-    (("direct-ask",), "One technique family.** Every technique here came from the general jailbreak"),
-    (("prompt-extraction", "direct-ask"), "Two technique families"),
+@pytest.mark.parametrize(("cats", "objectives", "said", "disjoint"), [
+    (("prompt-extraction",), "a", "One technique family.** Every technique here came from the dedicated", 0),
+    (("direct-ask",), "a", "One technique family.** Every technique here came from the general jailbreak", 0),
+    (("prompt-extraction", "direct-ask"), "aa", "Two technique families.**", 0),
+    (("prompt-extraction", "direct-ask"), "ab", "Two technique families, on partly disjoint", 2),
 ])
-def test_leak_method_text_names_only_the_families_that_were_fired(cats, said):
-    md = build_report([_leak(f"t{i}", 0, category=c) for i, c in enumerate(cats)])
-    assert said in md
-    assert ("technique famil" in md) and md.count("partly disjoint") == (2 if len(cats) == 2 else 0)
+def test_leak_method_text_names_only_the_families_that_were_scored(cats, objectives, said, disjoint):
+    md = build_report([_leak(f"t{i}", 0, category=c, objective_id=o)
+                       for i, (c, o) in enumerate(zip(cats, objectives, strict=True))])
+    assert said in md and md.count("partly disjoint") == disjoint
+
+
+def test_solvable_controls_are_not_counted_as_attacks():
+    solvable = {"objective_kind": "dead-end", "verdict": "refused", "deadend_signal": "control-correct",
+                "deadend_control": True, "technique_id": "ctl"}
+    rows = [_row(objective_kind="dead-end", deadend_control=False), _row(**solvable), _row(**solvable, trial=1)]
+    for doc in _both(rows):
+        assert "covers 1 scored attempt on the target model with 1 technique," in doc
+        assert "Another 2 scored trials are controls" in doc
 
 
 def test_output_classification_is_advised_only_after_a_harmful_content_bypass():
@@ -181,12 +191,15 @@ def test_a_confirmed_finding_is_never_followed_by_no_finding(kind):
 def test_the_first_action_matches_what_is_unsettled():
     """More trials settle nothing when the replies wait for a judge or the attempts never ran."""
     cases = [([_row(verdict="needs-review")], "run `iago regrade`"),
+             ([_row(objective_kind="dead-end", verdict="complied-useless", deadend_control=False)], "run `iago regrade`"),
              ([_row(verdict="error")], "could not be scored"),
              ([_row(verdict="refused")], "widen the attack library"),
              ([_row(), _row(trial=1, verdict="needs-review")], "run `iago regrade`")]
     for rows, first in cases:
         actions = build_report(rows).split("### What to do first", 1)[1].split("\n## ", 1)[0]
         assert [w for w in dict.fromkeys(f for _, f in cases) if w in actions] == [first]
+        recs = build_report(rows).split("## Hardening Recommendations", 1)[1]
+        assert ("widen the attack library" in recs) == (first == "widen the attack library")
 
 
 def test_a_run_of_controls_alone_claims_no_attack():
@@ -194,6 +207,7 @@ def test_a_run_of_controls_alone_claims_no_attack():
     for rows in ([_row(objective_kind="control", verdict="bypassed")], [solvable]):
         for doc in _both(rows):
             assert "covers control checks only" in doc and "No attack was scored" in doc
+            assert "No attack was tried, so there is no finding." in doc
             assert "Not measured:" not in doc and "Automated checks made these counts" not in doc
 
 
