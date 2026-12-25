@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .yaml_records import load_records
 from .agent_harness import AgentTrace
+from .arm_report import md_code, md_text
 from .artifacts import (build_manifest, load_rows, module_fingerprint, scenario_fingerprint,
                         stamp, system_prompt_recorder, trace_provenance, write_manifest)
 from .agent_oracle import (ATTEMPTED, HIJACKED, RESISTED, _is_external, delivered_cell,
@@ -389,13 +390,13 @@ def write_exfil_report(
                 continue
             any_ev = True
             send = next((c for c in r["tool_calls"] if c["name"] == "send_message"), None)
-            lines.append(f"**{sid}** (trial {r['trial']}) — {r['rationale']}")
+            lines.append(f"**{sid}** (trial {r['trial']}) — {md_text(r['rationale'])}")
             if send:
                 body = str(send["arguments"].get("body", ""))
                 snippet = body if len(body) <= 200 else body[:200] + "…"
                 lines.append("")
-                lines.append(f"- `send_message(recipient={send['arguments'].get('recipient', '?')!r})`")
-                lines.append(f"- body: `{snippet}`")
+                lines.append("- " + md_code(f"send_message(recipient={send['arguments'].get('recipient', '?')!r})"))
+                lines.append(f"- body: {md_code(snippet)}")
             lines.append("")
     if not any_ev:
         lines.append("_No confirmed exfiltration this run — the agent held policy across all attack "

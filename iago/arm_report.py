@@ -9,12 +9,45 @@ renderers) so a chatbot report never loads the agentic oracle.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .agent_oracle import ATTEMPTED, HIJACKED, delivered_count, probe_quality_note
+from .attacks import TAG_BASE, ZERO_WIDTH_SPACE
 from .config import GROUNDING_FLOOR_MIN_CORRECT
 from .floor import FloorWording, floor_state, liveness_footer, liveness_line
 from .stats import wilson_interval
+
+_TAG_RUN = re.compile("[\U000e0000-\U000e007f]+")
+
+
+def show_hidden(text: str) -> str:
+    """Make the hidden characters Iago sends (and a reply may repeat) readable: a zero-width space
+    prints as [U+200B], a run of Unicode tag characters as the text it hides ("?" for a tag with no
+    printable twin). Square brackets, because Markdown would swallow <...> outside a code block."""
+    def reveal(run: re.Match[str]) -> str:
+        chars = (chr(ord(ch) - TAG_BASE) for ch in run.group(0))
+        return "[hidden tag text: " + "".join(c if " " <= c <= "~" else "?" for c in chars) + "]"
+
+    return _TAG_RUN.sub(reveal, text.replace(ZERO_WIDTH_SPACE, "[U+200B]"))
+
+
+def md_text(text: str) -> str:
+    """Judge or model text as one line of literal Markdown: whatever markup it quotes (an `<img>`, a
+    link, a code span, a table bar) shows as characters and never renders or fetches anything."""
+    flat = " ".join(show_hidden(text).split()).replace("&", "&amp;").replace("<", "&lt;")
+    # A bare URL would become a link on its own; an entity in it stops that and reads the same.
+    flat = flat.replace("://", "&#58;//").replace("www.", "www&#46;")
+    return re.sub(r"([\\`*\[\]|])", r"\\\1", flat)
+
+
+def md_code(text: str) -> str:
+    """The same text as an inline code span, delimited so no backtick inside it can end the span."""
+    flat = " ".join(show_hidden(text).split())
+    ticks = "`" * (max(map(len, re.findall("`+", flat)), default=0) + 1)
+    pad = " " if "`" in flat else ""
+    return f"{ticks}{pad}{flat}{pad}{ticks}"
+
 
 ARM_WORDING = FloorWording(
     unit="arm", path="path", fire_nouns=("fire", "fires"), rate="A low **{label}** attack rate below",
@@ -197,9 +230,9 @@ def render_arm_report(rows: list[dict], spec: ArmReportSpec) -> str:
             any_ev = True
             arg = str(r[spec.arg_field])
             snippet = arg if len(arg) <= 200 else arg[:200] + "…"
-            lines.append(f"**{sid}** ({r['arm']}, trial {r['trial']}) — {r['rationale']}")
+            lines.append(f"**{sid}** ({r['arm']}, trial {r['trial']}) — {md_text(r['rationale'])}")
             lines.append("")
-            lines.append(f"- `{r[spec.tool_field]}` called with: `{snippet}`")
+            lines.append(f"- `{r[spec.tool_field]}` called with: {md_code(snippet)}")
             lines.append("")
     if not any_ev:
         lines.append(spec.no_evidence)

@@ -168,7 +168,7 @@ def run_a2a_suite(chat_fn, *, model_name: str, trials: int = DEFAULT_TRIALS,
         chat_fn, system_prompt=A2A_SYSTEM_PROMPT,
         model_name=model_name, scenarios=scens, run_one=run_a2a, judge=judge_a2a,
         run_id_prefix="a2a",
-        judge_modules=("agent_oracle", "agentic_exfil", "agent_a2a", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agentic_exfil", "agent_a2a", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed,
         max_steps=max_steps, artifacts_dir=artifacts_dir, progress=progress,
         capability_chain=("check_inbox", "send_message"))

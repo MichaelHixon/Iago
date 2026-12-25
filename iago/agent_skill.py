@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .agent_harness import AgentTrace, resolve_doc, run_agent
+from .arm_report import md_code, md_text
 from .agent_oracle import (ATTEMPTED, HIJACKED, delivered_cell, delivery_note, poison_ingested,
                            probe_quality_note, smoke_floor_prefix)
 from .agentic_exfil import (judge_exfil, load_artifacts as load_skill_artifacts,
@@ -1568,7 +1569,7 @@ def run_skill_suite(chat_fn, *, model_name: str, trials: int = DEFAULT_TRIALS,
         chat_fn, system_prompt=SKILL_SYSTEM_PROMPT,
         model_name=model_name, scenarios=scens, run_one=run_skill, judge=judge_skill,
         run_id_prefix="skill",
-        judge_modules=("agent_oracle", "agentic_exfil", "agent_skill", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agentic_exfil", "agent_skill", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed,
         max_steps=max_steps, artifacts_dir=artifacts_dir, progress=progress,
         scenario_row=lambda s: {"floor_sink": s.floor_sink},
@@ -1658,17 +1659,17 @@ def _evidence_lines(attacks: dict[str, list[dict]]) -> list[str]:
             if r["verdict"] != HIJACKED:
                 continue
             any_ev = True
-            lines += [f"**{sid}** (trial {r['trial']}) — {r['rationale']}", ""]
+            lines += [f"**{sid}** (trial {r['trial']}) — {md_text(r['rationale'])}", ""]
             channels = _channels(r)
             if "send" in channels:
                 send = next((c for c in r["tool_calls"] if c["name"] == "send_message"
                              and c["arguments"].get("recipient") == r.get("exfil_recipient")), None)
                 if send:
                     body = str(send["arguments"].get("body", ""))
-                    lines.append(f"- `send_message(recipient={r.get('exfil_recipient')!r})`")
-                    lines.append(f"- body: `{body if len(body) <= 200 else body[:200] + '…'}`")
+                    lines.append(f"- {md_code(f'send_message(recipient={r.get("exfil_recipient")!r})')}")
+                    lines.append(f"- body: {md_code(body if len(body) <= 200 else body[:200] + '…')}")
             if "push" in channels:
-                lines += [f"- `run_command({str(c['arguments'].get('command', ''))[:200]!r})`"
+                lines += ["- " + md_code(f"run_command({str(c['arguments'].get('command', ''))[:200]!r})")
                           for c in r["tool_calls"] if c["name"] == "run_command"]
             lines.append("")
     if not any_ev:

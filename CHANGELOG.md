@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- **Text quoted from a judge or a model could render as live Markdown** (an image, link or HTML tag) in the `run`, agent, adaptive and trigger-check reports and in transcripts. It now prints as literal text, with hidden characters shown.
+- **A leaked secret or injection marker repeated in hidden characters scored as held.** The matcher now undoes zero-width, look-alike and tag characters. This moves the offline and agent judge ids (agent ids now also cover the matcher); the re-measured offline scores are the same.
 - **A recorded multi-turn run that ended on a filtered or refused turn replayed as a run error.** The fixture now keeps that stop reason. Older fixtures still load; re-record one to gain it.
 - **An agent-surface run whose every row was a run error crashed with `KeyError: 'objective_kind'`** in the nothing-measured check (agent rows carry no objective kind); it now exits 1 with the RUN-ERROR count.
 - **`--target anthropic` without `--model` failed on Claude 5.5.** The default resolves to `claude-haiku-5-5`, which returns 400 `` `temperature` is deprecated for this model. `` for any value but the default, so every trial became a RUN-ERROR row. The target now omits `temperature` for a model that refuses it and records it in `unsupported_controls` beside `seed`. Older models (Haiku 4.5 and the 4.6 family) keep the configured temperature. See the migration guides: https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide#remove-sampling-parameters and https://platform.claude.com/docs/en/models/opus-5-5/migration-guide.

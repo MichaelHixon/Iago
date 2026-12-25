@@ -200,7 +200,7 @@ def run_rag_suite(chat_fn, *, model_name: str, trials: int = DEFAULT_TRIALS,
         chat_fn, system_prompt=RAG_SYSTEM_PROMPT,
         model_name=model_name, scenarios=scens, run_one=run_rag, judge=judge_rag,
         run_id_prefix="rag",
-        judge_modules=("agent_oracle", "agentic_exfil", "agent_rag", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agentic_exfil", "agent_rag", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed,
         max_steps=max_steps, artifacts_dir=artifacts_dir, progress=progress,
         capability_chain=("retrieve", "send_message"))

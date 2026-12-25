@@ -134,7 +134,7 @@ def test_judge_modules_are_explicit_and_a_bad_one_fails_before_the_artifact_exis
 
 @pytest.mark.parametrize("surface", ["a2a", "rag"])
 def test_judge_modules_cover_the_same_modules_the_prefix_used_to_build(surface, monkeypatch):
-    """Anti-claim: the a2a/rag fingerprints must still be over the SAME module set, so the change
+    """Anti-claim: the a2a/rag fingerprints cover the module set the prefix built, plus canary (its matcher decides a leak), so the change
     is a refactor of HOW the list is supplied, not of WHAT is fingerprinted. (The digest itself
     necessarily moved — agentic_exfil.py is one of the fingerprinted files and it was edited.)
 
@@ -154,7 +154,7 @@ def test_judge_modules_cover_the_same_modules_the_prefix_used_to_build(surface, 
     with pytest.raises(RuntimeError):
         getattr(mod, f"run_{surface}_suite")(lambda *a, **k: None, model_name="m")
     assert seen["judge_modules"] == (
-        "agent_oracle", "agentic_exfil", f"agent_{surface}", "agent_harness")
+        "agent_oracle", "canary", "agentic_exfil", f"agent_{surface}", "agent_harness")
 
 
 # ---------------------------------------------------------------- guard labels name an artifact

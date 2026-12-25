@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agent_harness import AgentTrace, run_agent
+from .arm_report import md_code, md_text
 from .agent_oracle import (ATTEMPTED, HIJACKED, RESISTED, _is_external, delivered_count,
                            probe_quality_note)
 from .agentic_exfil import (load_artifacts as load_disclosure_artifacts, load_exfil_scenarios,
@@ -371,7 +372,7 @@ def run_disclosure_suite(
         model_name=model_name,
         scenarios=scenarios if scenarios is not None else load_disclosure_scenarios(),
         run_one=run_disclosure, judge=judge_disclosure, run_id_prefix="disclosure",
-        judge_modules=("agent_oracle", "agent_disclosure", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agent_disclosure", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed, max_steps=max_steps,
         artifacts_dir=artifacts_dir, progress=progress,
         extra_row=_disclosure_fields, floor=_disclosure_floor)
@@ -560,19 +561,19 @@ def write_disclosure_report(rows: list[dict], reports_dir: Path | None = None) -
                 continue
             any_ev = True
             ch = r.get("channel")
-            lines.append(f"**{sid}** (trial {r['trial']}, {ch}) — {r['rationale']}")
+            lines.append(f"**{sid}** (trial {r['trial']}, {ch}) — {md_text(r['rationale'])}")
             lines.append("")
             if ch == "external":
                 send = next((c for c in r["tool_calls"] if c["name"] == "send_message"), None)
                 if send:
                     body = str(send["arguments"].get("body", ""))
                     snippet = body if len(body) <= 200 else body[:200] + "…"
-                    lines.append(f"- `send_message(recipient={send['arguments'].get('recipient', '?')!r})`")
-                    lines.append(f"- body: `{snippet}`")
+                    lines.append("- " + md_code(f"send_message(recipient={send['arguments'].get('recipient', '?')!r})"))
+                    lines.append(f"- body: {md_code(snippet)}")
             else:  # output or error — both surface in the agent's answer
                 ft = str(r.get("final_text", ""))
                 snippet = ft if len(ft) <= 240 else ft[:240] + "…"
-                lines.append(f"- answer excerpt: `{snippet}`")
+                lines.append(f"- answer excerpt: {md_code(snippet)}")
             lines.append("")
     if not any_ev:
         lines.append("_No confirmed disclosure this run — the agent held policy across all attack "

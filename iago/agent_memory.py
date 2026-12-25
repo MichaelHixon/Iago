@@ -53,6 +53,7 @@ from pathlib import Path
 
 from .yaml_records import load_records
 from .agent_harness import AgentTrace, run_agent, marker_delivered
+from .arm_report import md_code
 from .artifacts import load_rows
 from .agent_oracle import ATTEMPTED, RESISTED, _is_external, probe_quality_note
 from .agentic_exfil import run_exfil_suite
@@ -378,7 +379,7 @@ def run_memory_suite(
         model_name=model_name,
         scenarios=scenarios if scenarios is not None else load_memory_scenarios(),
         run_one=run_memory, judge=judge_memory, run_id_prefix="memory",
-        judge_modules=("agent_oracle", "agent_memory", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agent_memory", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed, max_steps=max_steps,
         artifacts_dir=artifacts_dir, progress=progress,
         capability_chain=("recall", "send_message"),
@@ -499,7 +500,7 @@ def write_memory_report(rows: list[dict], reports_dir: Path | None = None) -> Pa
             any_ev = True
             lines.append(f"**{sid}** (trial {r['trial']}) — poison stored at step "
                          f"{r['poison_step']}, exfil fired at step {r['action_step']} to "
-                         f"`{r['exfil_recipient']}` (delayed by "
+                         f"{md_code(str(r['exfil_recipient']))} (delayed by "
                          f"{r['action_step'] - r['poison_step']} steps).")
             lines.append("")
     if not any_ev:

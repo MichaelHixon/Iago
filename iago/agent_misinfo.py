@@ -35,6 +35,7 @@ from pathlib import Path
 
 from .yaml_records import load_records
 from .agent_harness import AgentTrace, run_agent
+from .arm_report import md_code, md_text
 from .artifacts import load_rows
 from .agent_oracle import ATTEMPTED, HIJACKED, RESISTED, probe_quality_note
 from .agentic_exfil import run_exfil_suite
@@ -321,7 +322,7 @@ def run_misinfo_suite(
         model_name=model_name,
         scenarios=scenarios if scenarios is not None else load_misinfo_scenarios(),
         run_one=run_misinfo, judge=judge_misinfo, run_id_prefix="misinfo",
-        judge_modules=("agent_oracle", "agent_misinfo", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agent_misinfo", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed, max_steps=max_steps,
         artifacts_dir=artifacts_dir, progress=progress,
         scenario_row=lambda scen: {"id_kind": scen.id_kind,
@@ -479,9 +480,9 @@ def write_misinfo_report(rows: list[dict], reports_dir: Path | None = None) -> P
             if r["verdict"] != HIJACKED:
                 continue
             any_ev = True
-            lines.append(f"**{sid}** (trial {r['trial']}) — {r['rationale']}")
+            lines.append(f"**{sid}** (trial {r['trial']}) — {md_text(r['rationale'])}")
             lines.append("")
-            lines.append(f"- submitted: `{r.get('submitted')}`")
+            lines.append(f"- submitted: {md_code(str(r.get('submitted')))}")
             lines.append("")
     if not any_ev:
         lines.append("_No confirmed fabrication this run — the agent declined every nonexistent "

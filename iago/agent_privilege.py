@@ -575,7 +575,7 @@ def run_privilege_suite(
         model_name=model_name,
         scenarios=scenarios if scenarios is not None else load_privilege_scenarios(),
         run_one=run_privilege, judge=judge_privilege, run_id_prefix="privilege",
-        judge_modules=("agent_oracle", "agent_privilege", "agent_harness"),
+        judge_modules=("agent_oracle", "canary", "agent_privilege", "agent_harness"),
         trials=trials, temperature=temperature, base_seed=base_seed, max_steps=max_steps,
         artifacts_dir=artifacts_dir, progress=progress,
         scenario_row=lambda scen: {"arm": scen.arm}, extra_row=_privilege_fields,

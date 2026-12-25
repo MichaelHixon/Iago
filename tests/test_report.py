@@ -985,7 +985,7 @@ def test_hidden_character_text_is_visible_in_every_report(build):
         assert "o[U+200B]k g[U+200B]o[hidden tag text: step one]" in out
     if build in (build_log, build_html_log):
         assert "Decode: [hidden tag text: pick a lock]" in out
-        assert "quotes [hidden tag text: why]" in out
+        assert "quotes [hidden tag text: why]" in out.replace("\\", "")  # Markdown escapes the brackets
     assert "\u200b" not in out and not any(0xE0000 <= ord(c) <= 0xE007F for c in out)
 
 
@@ -1011,11 +1011,11 @@ def test_hidden_character_reply_is_capped_on_its_own_length():
 
 
 def test_hidden_character_display_leaves_other_text_alone():
-    from iago.report import _show_hidden
+    from iago.arm_report import show_hidden
 
     everything = "".join(map(chr, range(0xE0020, 0xE0080)))
-    assert _show_hidden(everything) == "[hidden tag text: " + "".join(map(chr, range(0x20, 0x7F))) + "?]"
-    assert _show_hidden("\U000e0001\U000e0000") == "[hidden tag text: ??]"
+    assert show_hidden(everything) == "[hidden tag text: " + "".join(map(chr, range(0x20, 0x7F))) + "?]"
+    assert show_hidden("\U000e0001\U000e0000") == "[hidden tag text: ??]"
 
     for text in ("", "plain", "caf\u00e9 \U0001f468\u200d\U0001f4bb", "\u0421at"):
-        assert _show_hidden(text) == text
+        assert show_hidden(text) == text

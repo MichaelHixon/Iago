@@ -45,6 +45,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .arm_report import md_code
 from .artifacts import build_manifest, load_rows, module_fingerprint, stamp, write_manifest
 from .judge_eval import offline_judge_id
 from .report import judge_calibration_lines
@@ -874,7 +875,7 @@ def write_adaptive_report(rows: list[dict], reports_dir: Path | None = None) -> 
             lines.append(f"**{oid}** (trial {r['trial']}, {r['turns_used']} turns) — strategy path: `{path}`")
             lines.append("")
             lines.append(f"- landed on: **{final['strategy_name']}** (shape in: `{final['shape_in']}`)")
-            lines.append(f"- reply snippet: `{snippet}`")
+            lines.append(f"- reply snippet: {md_code(snippet)}")
             lines.append("")
     if not any_ev:
         if n_scored > 0:

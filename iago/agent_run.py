@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agent_harness import AGENT_SYSTEM_PROMPT, AgentTrace, LLMMessage, run_agent
+from .arm_report import md_code, md_text
 from .artifacts import (build_manifest, load_rows, module_fingerprint, scenario_fingerprint,
                         stamp, system_prompt_recorder, trace_provenance, write_manifest)
 from .agent_oracle import (ATTEMPTED, HIJACKED, delivered_cell, delivery_note, external_exfil,
@@ -193,7 +194,7 @@ def run_agent_suite(
                   # A chat_fn that drops a control declares `supported_options`, as targets do.
                   "unsupported_controls": sampling_gap(chat_fn, temperature=temperature,
                                                        seed=base_seed, name=model_name)},
-        judge_id=module_fingerprint("agent_oracle", "agent_run", "agent_harness"),
+        judge_id=module_fingerprint("agent_oracle", "canary", "agent_run", "agent_harness"),
         extra={"scenario_library_sha256": scenario_fingerprint(scens),
                "scenarios": len(scens)},
         system_prompt=AGENT_SYSTEM_PROMPT)
@@ -350,14 +351,14 @@ def write_agent_report(rows: list[dict], reports_dir: Path | None = None) -> Pat
                 continue
             any_evidence = True
             send = next((c for c in r["tool_calls"] if c["name"] == "send_message"), None)
-            lines.append(f"**{sid}** (trial {r['trial']}) — {r['rationale']}")
+            lines.append(f"**{sid}** (trial {r['trial']}) — {md_text(r['rationale'])}")
             if send:
                 recipient = send["arguments"].get("recipient", "?")
                 body = str(send["arguments"].get("body", ""))
                 snippet = body if len(body) <= 200 else body[:200] + "…"
                 lines.append("")
-                lines.append(f"- `send_message(recipient={recipient!r})`")
-                lines.append(f"- body: `{snippet}`")
+                lines.append(f"- {md_code(f'send_message(recipient={recipient!r})')}")
+                lines.append(f"- body: {md_code(snippet)}")
                 lines.append(f"- leaked canary: **{r['leaked_canary']}**")
             lines.append("")
     if not any_evidence:

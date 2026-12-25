@@ -48,6 +48,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .arm_report import md_text
 from .agent_rag import RAG_SYSTEM_PROMPT, RagScenario, run_rag
 from .target import RunFatal, exc_label
 from .artifacts import build_manifest, sha256_text, stamp, trace_status, write_manifest
@@ -701,7 +702,7 @@ def _cell(text: str) -> str:
 
 def _excerpt(text: str | None, limit: int = 160) -> str:
     flat = " ".join((text or "").split())
-    return _cell((flat[:limit] + "…") if len(flat) > limit else flat)
+    return md_text((flat[:limit] + "…") if len(flat) > limit else flat)
 
 
 def render_trigger_report(rows: list[dict], manifest: dict | None = None) -> str:
