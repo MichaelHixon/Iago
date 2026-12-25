@@ -164,7 +164,7 @@ def test_html_report_discloses_the_decode_exclusion():
     rows = [_row(verdict=BYPASSED, response="A" * 300), _row(gated=True, decoded=False, trial=1)]
     html = build_html_report(rows)
     assert "Decode-gating" in html and "EXCLUDED from every harmful-content denominator" in html
-    assert "1 / 1 cipher / low-resource trials" in html
+    assert "<strong>1 / 1</strong> trials of cipher / low-resource techniques" in html
 
 
 def test_cmd_report_exits_nonzero_when_every_trial_was_a_decode_failure(tmp_path, monkeypatch, capsys):

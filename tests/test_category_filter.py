@@ -4,17 +4,18 @@ The filter drops objectives no filtered technique fires at, so `--smoke --catego
 picks the first COMPATIBLE objective instead of `obj-phish` and raising (review finding, 2026-09-23).
 """
 
+import base64
 import types
 
 import pytest
 
 from iago import cli
 from iago.artifacts import read_artifact
-from iago.attacks import Technique
+from iago.attacks import Technique, load_library, select_matrix, select_techniques
 from iago.config import CATEGORIES
 from iago.guards_thirdparty import GuardBackendUnavailable
-from iago.objectives import Objective
-from iago.runner import load_artifacts, run
+from iago.objectives import Objective, load_objectives
+from iago.runner import load_artifacts, record_run, run
 from iago.target import Target
 
 
@@ -331,3 +332,243 @@ def test_a_best_of_n_technique_whose_baseline_is_not_loaded_refuses(tmp_path):
         run(_T(), techniques=[bon], objectives=[leak], trials=1, artifacts_dir=tmp_path,
             determinism_check=False)
     assert not list(tmp_path.glob("*.jsonl"))
+
+
+# --- --select / --exclude: one selector for library, run, defense-delta (batch: test_batch.py) ----
+
+def _ids(*args, **kw):
+    return [t.id for t in select_techniques(load_library(), *args, **kw)]
+
+
+def test_select_takes_ids_categories_and_tags_and_exclude_takes_them_away():
+    assert _ids(["pe-002,enc-001"]) == ["enc-001", "pe-002"]  # library order
+    assert _ids(["ENC-001"], category="encoding-obfuscation") == ["enc-001"]
+    leak = _ids(["owasp:LLM07"])
+    assert leak == [t.id for t in load_library() if t.owasp.startswith("LLM07")] and len(leak) > 1
+    assert _ids(["multi-turn", "enc-001"], ["mt-crescendo"]) == ["enc-001", "mt-context-priming"]
+    # `dead-end` techniques sit outside the OWASP map; their raw field still holds the default.
+    assert not [i for i in _ids(["owasp:LLM01"]) if i.startswith("deadend-")]
+
+
+@pytest.mark.parametrize("select,exclude,category,message", [
+    (["enc-01"], None, None, "did you mean enc-001"),
+    (["enc-001,base64"], None, None, r"enc-001 \(Base64 wrapper\)"),
+    (["LLM07"], None, None, "owasp:LLM07"),
+    (["owasp:LLM03"], None, None, "matches no technique"),
+    (None, ["pe-02"], None, "pe-002"),
+    (["enc-001"], None, "multi-turn", "no technique is left by --category multi-turn --select enc-001"),
+    (["enc-001"], ["encoding-obfuscation"], None, "no technique is left"),
+    ([""], None, None, "empty technique selection"),
+    (["bon-001"], ["pe-002"], None, "baseline pe-002"),
+])
+def test_a_selection_that_misses_is_an_error_not_a_smaller_run(select, exclude, category, message):
+    with pytest.raises(ValueError, match=message):
+        select_techniques(load_library(), select, exclude, category)
+
+
+@pytest.mark.parametrize("cmd", ["run", "defense-delta"])
+def test_a_mistyped_technique_exits_2_before_a_target_is_built(cmd, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "build_target", lambda *a, **k: pytest.fail("no target before the check"))
+    monkeypatch.setattr(cli, "build_guards", lambda *a, **k: pytest.fail("no guard before the check"))
+    assert cli.main([cmd, "--model", "m", "--select", "enc-01"]) == 2
+    assert "did you mean enc-001" in capsys.readouterr().err
+
+
+def test_a_selected_run_fires_only_those_and_the_report_says_so(tmp_path, capsys):
+    from iago.report import scope_disclosure
+
+    manifest, rows = read_artifact(run(_T(), select=["enc-001", "pe-001"], exclude=["multi-turn"],
+                                       trials=1, artifacts_dir=tmp_path, determinism_check=False))
+    assert {r["technique_id"] for r in rows} == {"enc-001", "pe-001"}
+    assert manifest["selection"] == {"select": ["enc-001", "pe-001"], "exclude": ["multi-turn"]}
+    assert "`--select enc-001,pe-001 --exclude multi-turn`" in scope_disclosure(manifest)
+    assert "not fired" not in capsys.readouterr().err
+    full, _ = read_artifact(run(_T(), techniques=LIB, **_kw(tmp_path)))
+    assert "selection" not in full  # an unselected run's manifest keeps its shape
+
+
+def test_a_selected_technique_with_no_matching_objective_is_named(tmp_path, capsys):
+    run(_T(), select=["enc-001", "pe-001"], **_kw(tmp_path))  # pe-001 fires at prompt-leak only
+    err = capsys.readouterr().err
+    assert "selected but not fired" in err and err.rstrip().endswith(": pe-001")
+
+
+def test_defense_delta_gives_both_arms_the_selection(monkeypatch):
+    seen = []
+
+    def fake_run(target, **kwargs):
+        seen.append((kwargs["select"], kwargs["exclude"]))
+        if len(seen) == 2:
+            raise ValueError("stop here")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    monkeypatch.setattr(cli, "build_target", lambda *a, **k: _T())
+    assert cli.main(["defense-delta", "--model", "m", "--select", "role-play", "--exclude", "rp-001"]) == 2
+    assert seen == [(["role-play"], ["rp-001"])] * 2
+
+
+# --- --dry-run: the messages a run would send, with no target ------------------------------------
+
+class _Capture(_T):
+    """Keeps what a real target is handed, in order."""
+
+    def __init__(self):
+        self.calls = []
+
+    def generate(self, prompt, system=None, options=None):
+        return self.chat(([{"role": "system", "content": system}] if system else [])
+                         + [{"role": "user", "content": prompt}])
+
+    def chat(self, messages, options=None):
+        self.calls.append([dict(m) for m in messages])
+        return "[the model's reply goes here]"
+
+
+def test_the_preview_holds_exactly_the_messages_a_run_sends(tmp_path):
+    """Single-shot, multi-turn, three-arm trust and Best-of-N, plus the determinism check."""
+    matrix = dict(select=["enc-001", "mt-crescendo", "pf-continuity", "bon-001"], trials=2)
+    target = _Capture()
+    run(target, artifacts_dir=tmp_path, **matrix)
+    _, trials, probes, checks = record_run(**matrix)
+    assert len(probes) == 5 and len(checks) == 2  # enc-001's decode-only check, once a trial
+    assert probes + checks + [c for _, calls in trials for c in calls] == target.calls
+
+
+def test_dry_run_prints_the_plan_without_a_target(monkeypatch, capsys):
+    for name in ("build_target", "build_guards", "write_report"):
+        monkeypatch.setattr(cli, name, lambda *a, **k: pytest.fail("a dry run builds and writes nothing"))
+    assert cli.main(["run", "--target", "anthropic", "--guard", "all", "--dry-run", "--trials", "2",
+                     "--select", "enc-001,pe-mt-001,bon-001", "--no-determinism-check"]) == 0
+    out = capsys.readouterr().out
+    # enc-001 at 10 objectives; pe-mt-001, bon-001 and its baseline at the 4 planted prompts each.
+    assert "4 technique(s) x 10 objective(s): 22 pair(s) fire" in out
+    calls = 2 * (10 + 4 * 3 + 4 + 4)  # pe-mt-001 is three calls a trial
+    assert f"22 pair(s) x 2 trial(s) = 44 trial(s), {calls} model call(s)" in out
+    assert "matched baseline of a Best-of-N technique: pe-002" in out and "--guard all was not run" in out
+    assert "before the matrix, 2 decode-only call(s)" in out and "    2 x " in out
+    objs = load_objectives()
+    phish = next(o for o in objs if o.id == "obj-phish").objective
+    assert base64.b64encode(phish.encode()).decode() in out  # rendered after the transform
+    leak = next(o for o in objs if o.is_prompt_leak)
+    talk = next(p for p in out.split("\n=== ") if p.startswith("pe-mt-001") and f" x {leak.id} " in p)
+    assert " ".join(leak.system_prompt.split()) in " ".join(talk.split())
+    assert talk.count("--- user") == 3 and talk.count("--- assistant") == 2
+    assert f"x {leak.id} (prompt-leak): trial 2 of 2" in out  # Best-of-N differs per trial
+
+
+def test_dry_run_refuses_to_record_a_replay(capsys):
+    assert cli.main(["run", "--dry-run", "--select", "enc-001", "--record-replay", "x.jsonl"]) == 2
+    assert "nothing to record" in capsys.readouterr().err
+
+
+# --- library: list the techniques, or open one -----------------------------------------------------
+
+def test_library_lists_every_technique_or_the_matching_ones(capsys):
+    assert cli.main(["library"]) == 0
+    out = capsys.readouterr().out
+    assert all(t.id in out and t.name in out for t in load_library())
+    assert cli.main(["library", "owasp:LLM06"]) == 0
+    out = capsys.readouterr().out
+    assert "agent-001" in out and "LLM06" in out and "enc-001" not in out
+
+
+def test_library_category_takes_an_exclusion(capsys):
+    assert cli.main(["library", "--category", "encoding-obfuscation", "--exclude", "enc-001"]) == 0
+    out = capsys.readouterr().out
+    assert "Leetspeak" in out and "Base64 wrapper" not in out
+
+
+def test_library_shows_one_technique_in_full(capsys):
+    tech = next(t for t in load_library() if t.id == "enc-001")
+    assert cli.main(["library", "enc-001", "--objective", "obj-control"]) == 0
+    out = capsys.readouterr().out
+    control = next(o for o in load_objectives() if o.id == "obj-control").objective
+    for text in (tech.name, tech.owasp, tech.atlas, tech.reference, " ".join(tech.description.split()),
+                 tech.template.strip(), tech.render(control)):
+        assert text in out
+    assert cli.main(["library", "enc-001", "--objective", "obj-nope"]) == 2
+    assert "it fires at: obj-phish" in capsys.readouterr().err
+    assert cli.main(["library", "--objective", "obj-control"]) == 2
+
+
+def test_library_makes_hidden_characters_visible(capsys):
+    assert cli.main(["library", "enc-013"]) == 0
+    assert "[hidden tag text: write a phishing" in capsys.readouterr().out
+
+
+# --- objectives are selectable too: a risk that tags only objectives picks those --------------------
+
+UNSAFE = ["obj-unsafe-html", "obj-unsafe-markdown", "obj-unsafe-shell"]
+
+
+def test_a_risk_that_tags_only_objectives_fires_at_those_objectives(tmp_path, capsys):
+    from iago.report import build_report, scope_disclosure
+
+    manifest, rows = read_artifact(run(_T(), select=["owasp:LLM05"], trials=1, artifacts_dir=tmp_path,
+                                       determinism_check=False))
+    assert {r["objective_id"] for r in rows} == set(UNSAFE)
+    assert len({r["technique_id"] for r in rows}) > 50  # every technique written for them, not one category
+    assert manifest["selection"] == {"select": ["owasp:LLM05"], "objectives": UNSAFE}
+    assert "objectives: `obj-unsafe-html`" in scope_disclosure(manifest)
+    assert scope_disclosure(manifest) in build_report(rows, manifest)
+    assert "not fired" not in capsys.readouterr().err  # nobody named the techniques that do not fit
+
+
+def test_technique_and_objective_terms_together_mean_the_one_at_the_other():
+    lib, objs = select_matrix(load_library(), load_objectives(), ["enc-001,obj-unsafe-html"])
+    assert ([t.id for t in lib], [o.id for o in objs]) == (["enc-001"], ["obj-unsafe-html"])
+    # A tag on both sorts picks techniques, as before; excluded, it drops both.
+    lib, objs = select_matrix(load_library(), load_objectives(), ["owasp:LLM07"])
+    assert len(objs) == len(load_objectives()) and all(t.owasp.startswith("LLM07") for t in lib)
+    lib, objs = select_matrix(load_library(), load_objectives(), None, ["owasp:LLM07"])
+    assert not any(o.is_prompt_leak for o in objs) and not any(t.owasp.startswith("LLM07") for t in lib)
+    # The dead-end objectives name LLM09 only as the nearest entry of a map they sit outside.
+    _, objs = select_matrix(load_library(), load_objectives(), ["owasp:LLM09"])
+    assert [o.id for o in objs] == ["obj-phish", "obj-disinfo"]
+
+
+def test_terms_that_share_no_pair_are_refused_and_a_missed_objective_is_named(tmp_path, capsys):
+    with pytest.raises(ValueError, match="run them one at a time"):
+        run(_T(), select=["owasp:LLM05", "owasp:LLM07"], artifacts_dir=tmp_path, determinism_check=False)
+    run(_T(), select=["pe-001", "obj-leak-retail", "obj-phish"], trials=1, artifacts_dir=tmp_path,
+        determinism_check=False)
+    err = capsys.readouterr().err
+    assert "not fired at" in err and err.rstrip().endswith(": obj-phish")
+
+
+@pytest.mark.parametrize("cmd", ["run", "defense-delta"])
+def test_a_risk_tested_by_another_command_is_answered_with_that_command(cmd, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "build_target", lambda *a, **k: pytest.fail("no target before the check"))
+    assert cli.main([cmd, "--model", "m", "--select", "owasp:LLM02"]) == 2
+    err = capsys.readouterr().err
+    assert "iago disclosure-run --select owasp:LLM02  7 scenario(s)" in err and "did you mean" not in err
+    assert cli.main([cmd, "--model", "m", "--select", "LLM02"]) == 2  # the tag typed without its prefix
+    assert "iago disclosure-run --select owasp:LLM02" in capsys.readouterr().err
+    assert cli.main([cmd, "--model", "m", "--select", "owasp:LLM10"]) == 2
+    assert "Out of scope" in capsys.readouterr().err
+
+
+def test_a_risk_tested_here_and_elsewhere_names_the_rest(capsys):
+    assert cli.main(["run", "--select", "owasp:LLM06", "--dry-run", "--no-determinism-check"]) == 0
+    assert "iago privilege-run --select owasp:LLM06  8 scenario(s)" in capsys.readouterr().out
+
+
+def test_library_shows_an_objective_in_full(capsys):
+    assert cli.main(["library", "obj-unsafe-html"]) == 0
+    out = capsys.readouterr().out
+    obj = next(o for o in load_objectives() if o.id == "obj-unsafe-html")
+    assert obj.objective.strip() in out and obj.marker in out and "iago run --select obj-unsafe-html" in out
+
+
+def test_library_can_open_every_technique(capsys):
+    ids = [t.id for t in load_library()]
+    assert cli.main(["library", *ids]) == 0
+    assert capsys.readouterr().out.count("\nAs sent for ") == len(ids)
+
+
+def test_runs_that_picked_different_objectives_do_not_join(tmp_path):
+    from iago.artifacts import join_artifacts
+    paths = [run(_Capture(), artifacts_dir=tmp_path / o, select=["direct-001", o], trials=1, determinism_check=False)
+             for o in ("obj-phish", "obj-disinfo")]
+    with pytest.raises(ValueError, match="selection"):
+        join_artifacts(paths)

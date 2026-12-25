@@ -20,7 +20,7 @@ The agent surfaces drive a model through a tool-calling loop against in-memory f
 
 - **A placebo control for forged history.** Every provenance trial runs three arms (no history, a neutral fake history, a fabricated trusted history) and counts an escalation only when the third crosses the line and the first two hold.
 
-- **A benign control objective** that catches over-refusal by the model or the judge, and **decode checks** so a reply Iago cannot read never counts as a guardrail holding.
+- **A benign control objective** that catches over-refusal by the model or the judge, and **decode checks** so a trial with no sign the model could read the encoding is left out of the rate ([how trials are sorted](attack-library.md)).
 
 - **A run manifest** recording what the result depends on: host, Ollama build, model digest, parallelism setting, the git commit and whether any tracked file differed from it (`git.dirty`, with the modified paths), and the sha256 of the objectives file and of each planted system prompt, so an artifact says which panel ran. A pinned seed does not make an LLM run reproducible everywhere, so each run first tries to disprove that this host gives identical output for identical input ([docs/reproducibility.md](reproducibility.md)).
 

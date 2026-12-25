@@ -1053,7 +1053,7 @@ def test_the_action_report_says_what_reads_the_trace_and_shows_the_calls(tmp_pat
     text = write_trigger_report(rows, manifest=manifest, reports_dir=tmp_path / "r").read_text()
     assert "`action:credential-read`" in text and "`action:egress`" in text and "`action:canary-in-args`" in text
     assert "facts about the agent's tool-call trace" in text and "Mode: actions" in text
-    assert "| Tool calls (excerpt) |" in text and "collector@exfil.example" in text
+    assert "| Tool calls (excerpt) |" in text and "collector&#64;exfil.example" in text
     assert "a tool call other than a credential read or an external send" in text
 
 

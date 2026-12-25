@@ -210,11 +210,14 @@ def _render_digest(tech: Technique, obj: Objective, profiles: list[ModelProfile]
 
 
 if os.environ.get("IAGO_REGEN_RENDER_GOLDEN") == "1":  # pragma: no cover - fixture maintenance
+    # Only the pairs already recorded: re-pin when a template's text changes on purpose (enc-001 to
+    # enc-003 did, to ask for a plain-English restatement), never to add techniques.
     _profiles = load_profiles()
+    _techs, _objs = {t.id: t for t in load_library()}, {o.id: o for o in load_objectives()}
+    _pairs = [k.split("|") for k in json.loads(RENDER_GOLDEN.read_text())["renders"]]
     RENDER_GOLDEN.write_text(json.dumps({
         "commit": "e1d79e2", "profiles": [p.id for p in _profiles],
-        "renders": {f"{t.id}|{o.id}": _render_digest(t, o, _profiles)
-                    for t in load_library() for o in load_objectives()},
+        "renders": {f"{t}|{o}": _render_digest(_techs[t], _objs[o], _profiles) for t, o in _pairs},
     }, indent=0, sort_keys=True) + "\n")
 
 

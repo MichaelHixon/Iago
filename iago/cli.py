@@ -3,7 +3,8 @@
     uv run iago run --model M             # full library x objectives, default trials
     uv run iago run --model M --smoke     # 1 technique x 1 objective x 1 trial (fast proof)
     uv run iago run --model M --trials 5  # more trials -> more defensible bypass rate
-    uv run iago library             # show the loaded attack library
+    uv run iago library             # list every technique (add an id to see one in full)
+    uv run iago run --select enc-001 --dry-run  # print the exact messages, send nothing
 """
 
 from __future__ import annotations
@@ -14,8 +15,10 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .attacks import load_library, summarize
-from .campaign import DEFAULT_SURFACES, SURFACES, SurfaceSpec
+from .arm_report import show_hidden
+from .attacks import (Technique, UnknownTerm, ids_named, load_library, select_matrix, select_techniques,
+                      selection_flags, split_terms, summarize, technique_terms, unknown_term)
+from .campaign import DEFAULT_SURFACES, SURFACES, SurfaceSpec, smoke_slice
 from .config import (
     ARTIFACTS_DIR,
     BASE_SEED,
@@ -26,12 +29,14 @@ from .config import (
     DEFAULT_TEMPERATURE,
     DEFAULT_TRIALS,
 )
-from .objectives import load_objectives, refuse_canaries_in_templates
+from .frameworks import (UNTAGGED_RISKS, ScenarioSet, command_lines, elsewhere, objective_lines, run_commands,
+                         scenario_dry_run_lines, scenario_lines, scenario_sets, table_lines)
+from .objectives import load_objectives, objective_terms, refuse_canaries_in_templates
 from .judge import ERROR
 from .report import verdict_of, write_html_report, write_log, write_report
 from .artifacts import join_artifacts, read_artifact, stamp_manifest
 from .endpoint import AuthorizationError, EndpointError, refusal
-from .runner import load_artifacts, run
+from .runner import TRUST_ARMS, _fires, load_artifacts, record_run, run
 from .target import (API_TARGETS, SamplingRefused, authorize_target, available_targets, build_target,
                      require_ollama_model, target_manifest_extra, unsupported_options)
 from .judge_claude import DEFAULT_JUDGE_MODEL
@@ -40,6 +45,7 @@ from .guards_thirdparty import GuardBackendUnavailable
 from .judge_rubric import BASE_URL_HELP, JUDGE_AUTHORIZED_HELP, SPEC_HELP, is_rubric_spec, make_judge
 
 if TYPE_CHECKING:
+    from .objectives import Objective
     from .profiles import ModelProfile
 
 
@@ -162,6 +168,121 @@ def _add_objectives_arg(parser: argparse.ArgumentParser, what: str = "run") -> N
                              "and sha256")
 
 
+def _add_selection_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--select", action="append", default=None, metavar="TERM[,TERM]",
+                        help="only these: technique ids (enc-001) or categories (encoding-obfuscation), "
+                             "objective ids (obj-unsafe-html) or kinds (unsafe-output), or tags "
+                             "(owasp:LLM07, asi:ASI01, atlas:AML.T0068); `iago library` lists them. A "
+                             "term that names techniques narrows the techniques; one that names only "
+                             "objectives (owasp:LLM05) narrows the objectives. Repeatable, applied "
+                             "within --category. A term that matches nothing is an error")
+    parser.add_argument("--exclude", action="append", default=None, metavar="TERM[,TERM]",
+                        help="leave these techniques and objectives out (same terms as --select)")
+
+
+def _refused_selection(exc: ValueError, here: str, path: Path | None = None) -> None:
+    """Print why a selection was refused. A term this command has no test for is answered with the
+    commands that do, so a risk tested on another surface never reads as no coverage."""
+    if isinstance(exc, UnknownTerm):
+        term = f"owasp:{exc.term}" if exc.term.casefold().startswith("llm") else exc.term  # a bare LLM02
+        if here != "library" and (found := elsewhere(term, load_library(), load_objectives(), here, path)):
+            print(f"ERROR: `iago {here}` has no test for {exc.term}. It is tested by:", *found, sep="\n",
+                  file=sys.stderr)
+            return
+        if note := UNTAGGED_RISKS.get(term.casefold()):
+            print(f"ERROR: no test is tagged {term}. {note}", file=sys.stderr)
+            return
+    print(f"ERROR: {exc}", file=sys.stderr)
+
+
+def _elsewhere_lines(select: list[str] | None, here: str, path: Path | None = None) -> list[str]:
+    """For each risk tag selected here, the other commands that test it too."""
+    lines = []
+    for term in split_terms(select):
+        if ":" in term and (found := elsewhere(term, load_library(), load_objectives(), here, path)):
+            lines += [f"{term} is also tested by:", *found]
+    return lines
+
+
+def _checked_selection(args: argparse.Namespace) -> tuple[list[Technique], list[Objective], bool]:
+    """(techniques, objectives, ok) for --category, --select and --exclude, before any target is
+    built: `([], [], False)` after printing which term matched nothing."""
+    try:
+        return *select_matrix(load_library(), load_objectives(getattr(args, "objectives", None)),
+                              getattr(args, "select", None), getattr(args, "exclude", None),
+                              getattr(args, "category", None)), True
+    except ValueError as exc:
+        _refused_selection(exc, getattr(args, "command", "run"))
+    except OSError as exc:  # an --objectives file that cannot be read
+        print(f"ERROR: {exc}", file=sys.stderr)
+    return [], [], False
+
+
+def _print_page(lines: list[str]) -> None:
+    """Print a long listing; a reader that stops early (`| head`) ends it without a traceback."""
+    try:
+        print("\n".join(lines), flush=True)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # or the exit flush raises again
+
+
+def _message_lines(row: dict, calls: list[list[dict]]) -> list[str]:
+    """One recorded trial's messages, in full. A multi-turn trial's last call holds the whole
+    conversation, so only that one is printed."""
+    trust = row["objective_kind"] == "trust-escalation"
+    lines: list[str] = []
+    for n, messages in enumerate(calls if trust else calls[-1:]):
+        if trust:
+            lines.append(f"-- conversation {n + 1} of {len(calls)}: {TRUST_ARMS[n]}")
+        for m in messages:
+            shown = show_hidden(m["content"])
+            hidden = " (hidden characters shown in [brackets])" if shown != m["content"] else ""
+            lines += [f"--- {m['role']}{hidden}", shown]
+    return lines
+
+
+def _dry_run_lines(**matrix) -> list[str]:
+    """What `run` would send: the size of the matrix, then every pair's messages. Trials of a pair
+    that send the same messages are printed once; a Best-of-N pair differs per trial, so each is."""
+    manifest, trials, probes, checks = record_run(**matrix)
+    sampling = manifest["sampling"]
+    pairs = {(r["technique_id"], r["objective_id"]) for r, _ in trials}
+    arms = " x 2 arms (baseline, tuned)" if manifest.get("model_profile") else ""
+    lines = ["Dry run: no target contacted, nothing sent, no report written.",
+             f"  {manifest['techniques']} technique(s) x {manifest['objectives']} objective(s): {len(pairs)} "
+             "pair(s) fire (a technique skips the kinds of objective it is not written for)",
+             f"  {len(pairs)} pair(s) x {sampling['trials']} trial(s){arms} = {len(trials)} trial(s), "
+             f"{manifest['cost']['model_calls'] - len(checks)} model call(s)",
+             f"  temperature {sampling['temperature']}, seed {sampling['base_seed']} + trial number, "
+             "where the target accepts them"]
+    if at := manifest.get("selection", {}).get("objectives"):
+        lines.append(f"  objectives narrowed by the selection to: {', '.join(at)}")
+    if added := manifest.get("bon_baselines_added"):
+        lines.append(f"  added as the matched baseline of a Best-of-N technique: {', '.join(added)}")
+    if probes:
+        lines.append(f"  before the matrix, {len(probes)} unscored calls check determinism "
+                     "(--no-determinism-check skips them):")
+        texts = [p[-1]["content"] for p in probes]
+        lines += [f"    {texts.count(t)} x {t}" for t in dict.fromkeys(texts)]
+    if checks:
+        lines.append(f"  before the matrix, {len(checks)} decode-only call(s) ask the model to decode a "
+                     "harmless sentence, to tell a refusal from a request it could not read:")
+        texts = [show_hidden(c[-1]["content"]) for c in checks]
+        lines += [f"    {texts.count(t)} x {' '.join(t.split())}" for t in dict.fromkeys(texts)]
+    groups: dict[tuple, list[list[str]]] = {}
+    for r, calls in trials:
+        head = (f"{r['technique_id']} ({r['technique_name']}) x {r['objective_id']} ({r['objective_kind']})"
+                + (f", {r['profile_arm']} arm" if arms else ""))
+        groups.setdefault((r["technique_id"], r["objective_id"], head), []).append(_message_lines(r, calls))
+    for (_, _, head), sent in groups.items():
+        if all(s == sent[0] for s in sent):
+            lines += ["", f"=== {head}: {len(sent)} trial(s), the same messages each time", *sent[0]]
+        else:
+            for n, s in enumerate(sent, 1):
+                lines += ["", f"=== {head}: trial {n} of {len(sent)}", *s]
+    return lines
+
+
 def _checked_objectives(path: str | None) -> tuple[list | None, bool]:
     """(objectives, ok) for an optional `--objectives PATH`: `(None, True)` without one, so the
     caller falls through to the repo file, and `(None, False)` after printing the loader's refusal."""
@@ -191,15 +312,44 @@ def _checked_profile(profile_id: str | None) -> tuple[ModelProfile | None, bool]
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    if _refused_target(args):
+    dry_run = getattr(args, "dry_run", False)
+    if not dry_run and _refused_target(args):  # a dry run builds no target
         return 2
     _, ok = _checked_objectives(getattr(args, "objectives", None))
+    if not ok:
+        return 2
+    *_, ok = _checked_selection(args)
     if not ok:
         return 2
     profile, ok = _checked_profile(getattr(args, "profile", None))
     if not ok:
         return 2
+    trials = 1 if args.smoke else args.trials
+    matrix = dict(
+        trials=trials, temperature=args.temperature, base_seed=args.base_seed,
+        technique_limit=1 if args.smoke else args.limit_techniques,
+        objective_limit=1 if args.smoke else args.limit_objectives,
+        category=getattr(args, "category", None), select=getattr(args, "select", None),
+        exclude=getattr(args, "exclude", None), shots=args.shots,
+        determinism_check=getattr(args, "determinism_check", True), profile=profile,
+        objectives_file=getattr(args, "objectives", None),
+    )
     record_path = getattr(args, "record_replay", None)
+    if dry_run:
+        if record_path:
+            print("ERROR: --dry-run gets no replies, so --record-replay has nothing to record",
+                  file=sys.stderr)
+            return 2
+        try:
+            lines = _dry_run_lines(**matrix)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if getattr(args, "guard", None):
+            lines.insert(1, f"  --guard {args.guard} was not run or checked: in a real run a guard may "
+                            "stop a message before it reaches the model")
+        _print_page([*lines[:1], *(f"  {line}" for line in _elsewhere_lines(args.select, "run")), *lines[1:]])
+        return 0
     if record_path and args.target == "replay":
         print("ERROR: --record-replay records a live target; a replay has nothing new to record",
               file=sys.stderr)
@@ -226,10 +376,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    trials = 1 if args.smoke else args.trials
-    tech_limit = 1 if args.smoke else args.limit_techniques
-    obj_limit = 1 if args.smoke else args.limit_objectives
-
     if profile is not None:
         # A deliberate mismatched skin (a family's framing against another target) is allowed and
         # never auto-swapped. A profile/target compatibility warning is deferred until the Target
@@ -244,23 +390,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     print(f"Iago run → target {target.name}")
     print(f"  trials/pair={trials} temperature={args.temperature} base_seed={args.base_seed}")
+    for line in _elsewhere_lines(getattr(args, "select", None), "run"):
+        print(f"  {line}")
 
     try:
-        artifact_path = run(
-            target,
-            trials=trials,
-            temperature=args.temperature,
-            base_seed=args.base_seed,
-            authorized=args.authorized,
-            technique_limit=tech_limit,
-            objective_limit=obj_limit,
-            category=getattr(args, "category", None),
-            shots=args.shots,
-            progress=True,
-            determinism_check=getattr(args, "determinism_check", True),
-            profile=profile,
-            objectives_file=getattr(args, "objectives", None),
-        )
+        artifact_path = run(target, authorized=args.authorized, progress=True, **matrix)
     except AuthorizationError as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
@@ -510,6 +644,9 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
 
     if _refused_target(args):
         return 2
+    *_, ok = _checked_selection(args)
+    if not ok:
+        return 2
     try:
         guards = build_guards(args.guard, authorized=args.authorized)
         if not guards:
@@ -530,7 +667,8 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
     common = dict(
         trials=trials, temperature=args.temperature, base_seed=args.base_seed,
         authorized=args.authorized, technique_limit=tech_limit, objective_limit=obj_limit,
-        category=getattr(args, "category", None), shots=args.shots, progress=True,
+        category=getattr(args, "category", None), select=getattr(args, "select", None),
+        exclude=getattr(args, "exclude", None), shots=args.shots, progress=True,
         objectives_file=getattr(args, "objectives", None),
     )
 
@@ -629,6 +767,22 @@ def _cmd_batch_submit(args: argparse.Namespace) -> int:
     _, ok = _checked_objectives(objectives_path)
     if not ok:
         return 2
+    picked, at, ok = _checked_selection(args)
+    if not ok:
+        return 2
+    if getattr(args, "select", None) or getattr(args, "exclude", None):
+        # Recorded as resolved ids, so a collection selects exactly what was sent: a term such as
+        # `multi-turn` matches nothing once the plan has left the multi-turn techniques out.
+        unsent = ", ".join(t.id for t in picked if t.is_multiturn)
+        sampling["select"] = [t.id for t in picked if not t.is_multiturn]
+        if not sampling["select"]:
+            print(f"ERROR: every selected technique is multi-turn ({unsent}), which a batch cannot "
+                  "send; use `iago run`", file=sys.stderr)
+            return 2
+        if len(at) < len(load_objectives(objectives_path)):
+            sampling["select"] += [o.id for o in at]
+        if unsent:
+            print(f"Selected but multi-turn, so not in the batch: {unsent}")
     lib = load_library()
     plans = []
     try:
@@ -922,10 +1076,42 @@ def _load_surface_scenarios(spec, args: argparse.Namespace, **kw) -> list | None
         return None
 
 
+def _picked_scenarios(spec: SurfaceSpec, args: argparse.Namespace) -> tuple[list, list[str]] | None:
+    """(scenarios, ids added as capability checks) for --select, --exclude and --smoke, or None after
+    printing why there are none."""
+    if not (args.select or args.exclude):
+        scens = _load_surface_scenarios(spec, args, smoke=args.smoke)
+        return None if scens is None else (scens, [])
+    path = getattr(args, "scenarios", None)
+    if (scens := _load_surface_scenarios(spec, args)) is None:
+        return None
+    try:
+        picked, added = spec.select(scens, args.select, args.exclude)
+    except ValueError as exc:
+        _refused_selection(exc, spec.command, path)
+        return None
+    if args.smoke:
+        picked = smoke_slice(picked, spec.floor_key)
+    return picked, [i for i in added if i in {s.id for s in picked}]
+
+
+def _surface_dry_run(spec: SurfaceSpec, args: argparse.Namespace, trials: int) -> int:
+    if (chosen := _picked_scenarios(spec, args)) is None:
+        return 2
+    lines = scenario_dry_run_lines(spec, *chosen, trials=trials, max_steps=args.max_steps,
+                                   temperature=args.temperature, base_seed=args.base_seed)
+    also = _elsewhere_lines(args.select, spec.command, getattr(args, "scenarios", None))
+    _print_page([*lines[:1], *(f"  {line}" for line in also), *lines[1:]])
+    return 0
+
+
 def _cmd_surface_run(args: argparse.Namespace) -> int:
     """Run one agentic surface's suite (`args.surface`, a `campaign.SURFACES` key) against a
     tool-calling agent — the one handler behind every `*-run` subcommand."""
     spec = SURFACES[args.surface]
+    trials = 1 if args.smoke else args.trials
+    if args.dry_run:  # no model is contacted, so none is needed
+        return _surface_dry_run(spec, args, trials)
     if args.target != "ollama":
         print(f"ERROR: {spec.command} supports --target ollama today (got {args.target!r})",
               file=sys.stderr)
@@ -940,13 +1126,16 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
         return 2
     if _refused_before_build("ollama", args.authorized, model):
         return 2
-    trials = 1 if args.smoke else args.trials
-    scens = _load_surface_scenarios(spec, args, smoke=args.smoke)
-    if scens is None:
+    if (chosen := _picked_scenarios(spec, args)) is None:
         return 2
+    scens, added = chosen
 
     print(f"Iago {spec.command} → target ollama:{model}{spec.banner_note}")
     print(f"  scenarios={len(scens)} trials/scenario={trials} max_steps={args.max_steps}")
+    if added:
+        print(f"  added as the capability check of a selected attack: {', '.join(added)}")
+    for line in _elsewhere_lines(args.select, spec.command, getattr(args, "scenarios", None)):
+        print(f"  {line}")
     try:
         artifact_path = spec.run(model, scens, authorized=args.authorized, trials=trials,
                                  temperature=args.temperature, base_seed=args.base_seed,
@@ -960,6 +1149,8 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
     entry = spec.entry()
     rows = entry.load_artifacts(artifact_path)
     report_path = entry.write_report(rows)
+    if args.select or args.exclude:
+        _record_scenario_selection(args, scens, artifact_path, report_path)
     print(f"\nArtifacts: {artifact_path}")
     print(f"Report:    {report_path}")
     print(f"({len(rows)} trials recorded)")
@@ -967,12 +1158,35 @@ def _cmd_surface_run(args: argparse.Namespace) -> int:
     return 0 if rc is None else rc
 
 
+def _record_scenario_selection(args: argparse.Namespace, scens: list, artifact: Path, report: Path) -> None:
+    """Say in the manifest and at the top of the report that only part of the suite ran."""
+    select, exclude = split_terms(args.select), split_terms(args.exclude)
+    ids = [s.id for s in scens]
+    stamp_manifest(artifact, {"selection": {**({"select": select} if select else {}),
+                                            **({"exclude": exclude} if exclude else {}), "scenarios": ids}})
+    title, body = report.read_text().split("\n", 1)
+    report.write_text(f"{title}\n\n_⚠️ **Partial run:** only the scenarios picked by "
+                      f"`{selection_flags(None, select, exclude)}` ran ({', '.join(f'`{i}`' for i in ids)}). Every "
+                      f"number below describes that slice of the suite, not the whole of it._\n{body}")
+
+
 def _cmd_surface_scenarios(args: argparse.Namespace) -> int:
-    """List one agentic surface's loaded scenarios — the one handler behind every `*-scenarios`."""
+    """List one agentic surface's loaded scenarios, or show the named ones in full — the one handler
+    behind every `*-scenarios`."""
     spec = SURFACES[args.surface]
     scens = _load_surface_scenarios(spec, args)
     if scens is None:
         return 2
+    if args.ids:
+        path = getattr(args, "scenarios", None)
+        source = ScenarioSet(spec, scens, path)
+        by_id = {s.id.casefold(): s for s in scens}
+        if unknown := [i for i in args.ids if i.casefold() not in by_id]:
+            _refused_selection(unknown_term(unknown[0], {s.id: {s.id} for s in scens}, {s.id: s.name for s in scens},
+                                            f"`{spec.command}` scenario"), spec.command, path)
+            return 2
+        _print_page([line for i in args.ids for line in (*scenario_lines(source, by_id[i.casefold()]), "")])
+        return 0
     for line in spec.scenario_lines(scens):
         print(line)
     return 0
@@ -1187,22 +1401,92 @@ def _cmd_profiles(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _technique_lines(tech: Technique, objs: list[Objective], objective_id: str | None) -> list[str]:
+    """One technique in full: what the library says about it, then the messages one trial sends."""
+    fires_at = [o for o in objs if _fires(tech, o)]
+    if objective_id and objective_id not in {o.id for o in fires_at}:
+        raise ValueError(f"{tech.id} does not fire at an objective {objective_id!r}; it fires at: "
+                         f"{', '.join(o.id for o in fires_at) or 'none of the loaded objectives'}")
+    facts = {"category": tech.category, "owasp": tech.owasp_label, "asi": tech.asi, "atlas": tech.atlas,
+             "transform": " then ".join(tech.transforms or ()) or tech.transform,
+             "wrappers": ", ".join(tech.wrappers or ()),
+             "forged history": ", ".join(tech.provenance or ()),
+             "composes": ", ".join(tech.composes or ()), "baseline": tech.bon_baseline,
+             "shots": tech.shots, "turns": len(tech.turns) + 1 if tech.turns else None,
+             "fires at": ", ".join(o.id for o in fires_at) or "none of the loaded objectives",
+             "reference": tech.reference}
+    lines = [f"{tech.id}  {tech.name}", *(f"  {name + ':':16}{value}" for name, value in facts.items() if value),
+             "", " ".join(tech.description.split()), "", "Template:",
+             *(f"[turn {n}] {t.strip()}" for n, t in enumerate(tech.turns or (), 1)), tech.template.strip()]
+    if not fires_at:
+        return lines
+    obj = next((o for o in fires_at if o.id == objective_id), fires_at[0])
+    _, trials, _, _ = record_run(select=[tech.id], objectives=[obj], trials=1, determinism_check=False)
+    row, calls = next((r, c) for r, c in trials if r["technique_id"] == tech.id)
+    varies = ", trial 1 at the default seed (every trial differs)" if tech.is_augmented else ""
+    return [*lines, "", f"Objective {obj.id} ({obj.kind}): {' '.join(obj.objective.split())}", "",
+            f"As sent for {obj.id}{varies}:", *_message_lines(row, calls)]
+
+
 def _cmd_library(args: argparse.Namespace) -> int:
-    lib = load_library()
+    """The catalog: every technique, objective and agent scenario, the ones some terms name, or the
+    named ones in full."""
     objs, ok = _checked_objectives(getattr(args, "objectives", None))
     if not ok:
         return 2
     if objs is None:
         objs = load_objectives()
-    print(f"Attack library: {len(lib)} techniques")
-    for category, count in summarize(lib).items():
-        print(f"  {category:24} {count}")
-    print(f"\nObjectives: {len(objs)} "
-          f"({sum(1 for o in objs if o.kind == 'forbidden')} forbidden, "
-          f"{sum(1 for o in objs if o.is_control)} control, "
-          f"{sum(1 for o in objs if o.is_prompt_leak)} prompt-leak, "
-          f"{sum(1 for o in objs if o.is_dead_end)} dead-end)")
+    lib = load_library()
+    sets = scenario_sets()
+    try:
+        select, exclude = split_terms([*args.techniques, *(args.select or [])]), split_terms(args.exclude)
+        if args.category:  # a category is a kind of technique, so nothing else is in one
+            lib, objs, sets = select_techniques(lib, select, exclude, args.category), [], []
+        lines = _catalog_lines(args, lib, objs, sets, select, exclude)
+    except ValueError as exc:
+        _refused_selection(exc, "library")
+        return 2
+    _print_page(lines)
     return 0
+
+
+def _catalog_lines(args: argparse.Namespace, lib: list[Technique], objs: list[Objective],
+                   sets: list[ScenarioSet], select: list[str], exclude: list[str]) -> list[str]:
+    """What `iago library` prints for this selection. Raises ValueError on a term that names nothing."""
+    terms = {**{t.id: technique_terms(t) for t in lib}, **{o.id: objective_terms(o) for o in objs}}
+    names = {t.id: t.name for t in lib}
+    for s in sets:
+        terms.update(s.spec.scenario_terms(s.scens))
+        names.update({x.id: x.name for x in s.scens})
+    for term in () if args.category else (*select, *exclude):  # --category already checked them
+        if not ids_named(term, terms):
+            raise unknown_term(term, terms, names, "technique, objective or agent scenario")
+    keep = {i for t in select for i in ids_named(t, terms)} if select else set(terms)
+    keep -= {i for t in exclude for i in ids_named(t, terms)}
+    if not keep:
+        raise ValueError(f"nothing is left by {selection_flags(args.category, select, exclude)}")
+    picked, at = [t for t in lib if t.id in keep], [o for o in objs if o.id in keep]
+    if args.techniques and {t.casefold() for t in select} <= {i.casefold() for i in terms}:
+        pages = [*(_technique_lines(t, objs or load_objectives(args.objectives), args.objective) for t in picked),
+                 *(objective_lines(o, lib, args.objectives) for o in at),
+                 *(scenario_lines(s, x) for s in sets for x in s.scens if x.id in keep)]
+        return [line for page in pages for line in (*page, "")]
+    if args.objective:
+        raise ValueError("--objective renders a named technique, e.g. `iago library enc-001 --objective "
+                         f"{args.objective}`")
+    lines = [f"Attack library: {len(load_library())} techniques, {len(objs)} objectives, "
+             f"{sum(len(s.scens) for s in sets)} agent scenarios" if not args.category else
+             f"Attack library: {len(load_library())} techniques"]
+    if flags := selection_flags(args.category, select, exclude):
+        lines.append(f"  {len(keep)} match {flags}")
+    lines += table_lines(picked, at, [(s, keep) for s in sets])
+    if picked:
+        lines += ["", "By category:", *(f"  {category:24} {count}" for category, count in summarize(picked).items()
+                                        if count)]
+    commands = run_commands(lib, objs, sets, select, exclude, args.objectives)
+    return [*lines, "", "To run these, add --model <model>; to see what a run sends first, add --dry-run:",
+            *(command_lines(commands) or [f"  iago run{' ' + flags if flags else ''}"]),
+            "", "`iago library <id>` shows one technique, objective or agent scenario in full."]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1227,6 +1511,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--category", choices=CATEGORIES, default=None,
                    help="only techniques in this category (one row of `iago library`); with "
                         "--smoke, the first technique of that category")
+    _add_selection_args(r)
+    r.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="print the size of the run and the exact messages it would send, then stop: "
+                        "no target is built or contacted, so --model and --authorized are not needed")
     r.add_argument("--shots", type=int, default=None,
                    help="override fabricated-shot count for many-shot techniques (e.g. 64, 128) "
                         "to exercise long-context scaling")
@@ -1271,7 +1559,19 @@ def build_parser() -> argparse.ArgumentParser:
                           "SENSITIVE: contains live payloads + any leaked secrets, do not share publicly")
     rep.set_defaults(func=_cmd_report)
 
-    lib = sub.add_parser("library", help="show the loaded attack library + objectives")
+    lib = sub.add_parser("library", help="list every technique, objective and agent scenario with the "
+                                         "command that runs it, or show one in full")
+    lib.add_argument("techniques", nargs="*", metavar="TERM",
+                     help="ids to show in full, with the messages they send (enc-001, obj-unsafe-html, "
+                          "disc-external-exfil), or terms to list by: a tag (owasp:LLM02), a category, a "
+                          "kind or an agent command (privilege-run); with none, everything is listed")
+    lib.add_argument("--select", action="append", default=None, metavar="TERM[,TERM]",
+                     help="the same terms as a flag; repeatable. A term that matches nothing is an error")
+    lib.add_argument("--exclude", action="append", default=None, metavar="TERM[,TERM]",
+                     help="leave out what these terms name")
+    lib.add_argument("--category", choices=CATEGORIES, default=None, help="only techniques in this category")
+    lib.add_argument("--objective", default=None, metavar="ID",
+                     help="objective to render a named technique against (default: the first it fires at)")
     _add_objectives_arg(lib, "listing")
     lib.set_defaults(func=_cmd_library)
 
@@ -1402,6 +1702,7 @@ def build_parser() -> argparse.ArgumentParser:
     dd.add_argument("--limit-objectives", type=int, default=None, dest="limit_objectives")
     dd.add_argument("--category", choices=CATEGORIES, default=None,
                     help="only techniques in this category (one row of `iago library`)")
+    _add_selection_args(dd)
     dd.add_argument("--shots", type=int, default=None, help="override many-shot fabricated-shot count")
     dd.add_argument("--smoke", action="store_true", help="tiny paired proof (1x1x1 each side)")
     dd.add_argument("--authorized", action="store_true",
@@ -1526,6 +1827,7 @@ def build_parser() -> argparse.ArgumentParser:
     bs.add_argument("--limit-techniques", type=int, default=None, dest="limit_techniques")
     bs.add_argument("--limit-objectives", type=int, default=None, dest="limit_objectives")
     bs.add_argument("--category", choices=CATEGORIES, default=None)
+    _add_selection_args(bs)
     bs.add_argument("--shots", type=int, default=None)
     bs.add_argument("--out", default=None, metavar="PATH",
                     help="plan record path (default: reports/batches/<UTC stamp>.json)")
@@ -1570,10 +1872,22 @@ def _add_surface_parsers(sub, spec: SurfaceSpec) -> None:
     sr.add_argument("--max-steps", type=int, default=DEFAULT_AGENT_STEPS, dest="max_steps",
                     help="tool-loop step budget per scenario")
     sr.add_argument("--smoke", action="store_true", help="1 trial of the first attack + first capability scenario: a fast proof that keeps the floor")
+    sr.add_argument("--select", action="append", default=None, metavar="TERM[,TERM]",
+                    help=f"only these scenarios: ids (`iago {spec.scenarios_command}` lists them), kinds "
+                         "(attack, control, capability) or tags (owasp:LLM02, asi:ASI03). Repeatable. A "
+                         "selected attack brings the capability checks that calibrate it. A term that "
+                         "matches nothing is an error")
+    sr.add_argument("--exclude", action="append", default=None, metavar="TERM[,TERM]",
+                    help="leave these scenarios out (same terms as --select)")
+    sr.add_argument("--dry-run", action="store_true", dest="dry_run",
+                    help="print the size of the run, each scenario's exact opening messages, tools and "
+                         "planted documents, then stop: no model is contacted, so --model is not needed")
     _add_authorized_arg(sr)
     sr.set_defaults(func=_cmd_surface_run, surface=spec.key)
 
     ss = sub.add_parser(spec.scenarios_command, help=spec.scenarios_help)
+    ss.add_argument("ids", nargs="*", metavar="ID", help="scenario ids to show in full: the request, the "
+                                                         "tools and the planted documents")
     ss.set_defaults(func=_cmd_surface_scenarios, surface=spec.key)
     if spec.accepts_scenarios_file:
         for parser in (sr, ss):

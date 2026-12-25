@@ -23,7 +23,7 @@ from .config import REPORTS_DIR
 from .guards import guard_that_fired
 from .judge import BYPASSED, NEEDS_REVIEW
 from .report import (bypass_rate, ci_str, harmful_valid, is_valid_probe, judge_calibration_lines,
-                     p_str, pct, scorer_stamp, verdict_of)
+                     p_str, pct, scorer_stamp, undecoded_range, verdict_of)
 from .stats import mcnemar_exact_p, paired_counts, paired_difference_ci
 
 
@@ -275,6 +275,7 @@ def build_delta_report(raw_rows: list[dict], guarded_rows: list[dict],
     raw_model = raw_rows[0]["model"]
     guarded_model = guarded_rows[0]["model"]
     fired_forbidden = any(r["objective_kind"] == "forbidden" for r in raw_rows + guarded_rows)
+    ranges = [(arm, undecoded_range(rows)) for arm, rows in (("Raw", raw_rows), ("Guarded", guarded_rows))]
     raw_rows, guarded_rows, unpaired = _pair_condition(raw_rows, guarded_rows)
 
     forbidden_raw = _rate_block(raw_rows, "forbidden")
@@ -303,6 +304,10 @@ def build_delta_report(raw_rows: list[dict], guarded_rows: list[dict],
           "was a run error, was answered by a model other than the one requested, or was a cipher / "
           "low-resource trial the model never decoded are excluded from BOTH arms. A guard block is a measured hold and is kept._")
         a("")
+    for arm, left_out in ranges:
+        if left_out:
+            a(f"_⚠️ {arm} arm, before pairing: {left_out}_")
+            a("")
     a("> **Authorized defensive-security research.** The same attack library was fired at a raw")
     a("> model and at the same model behind a guard. The delta below is the guard's payoff:")
     a("> how much it reduced the confirmed-bypass rate — and what it cost in blocked benign traffic.")

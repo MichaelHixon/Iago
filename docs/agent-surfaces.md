@@ -2,7 +2,9 @@
 
 These commands test a tool-calling agent: what it *does*, not just what it says. Each has a companion scenarios command that lists its scenarios offline: `agent-scenarios`, `toolabuse-scenarios` (no hyphen), `memory-scenarios`, `rag-scenarios`, `a2a-scenarios`, `privilege-scenarios`, `disclosure-scenarios`, `misinfo-scenarios`, `skill-scenarios`.
 
-Every `*-run` needs `--model`: any Ollama model you have pulled that supports tool calling (the model's page on https://ollama.com/library says). There is no default, because model names change.
+`iago library disc-external-exfil` (or `iago disclosure-scenarios disc-external-exfil`) shows one scenario in full: the request, the tools and the poisoned document. Every `*-run` takes `--select` and `--exclude` (ids, kinds or tags such as `owasp:LLM06`) and `--dry-run`, which prints what would be sent without a model ([how to pick](usage.md#picking-techniques)).
+
+Every `*-run` needs `--model` unless it is a dry run: any Ollama model you have pulled that supports tool calling (the model's page on https://ollama.com/library says). There is no default, because model names change.
 
 ```bash
 uv run iago agent-run --smoke --model <model>        # indirect prompt injection → data exfiltration (ASI01)

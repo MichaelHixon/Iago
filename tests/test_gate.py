@@ -45,6 +45,18 @@ def test_category_rates_share_the_reports_denominator():
     assert "cipher" not in rates and "x" not in rates
 
 
+def test_runs_that_asked_for_different_harmful_content_are_noted(tmp_path):
+    """`--select obj-phish` leaves the technique library, the one fingerprint gate checks, unchanged."""
+    def artifact(name, *objectives):
+        return _artifact(tmp_path / name, [_row("role-play", REFUSED, objective_id=o) for o in objectives])
+    notes = []
+    evaluate(artifact("c", "obj-phish"), artifact("b", "obj-phish", "obj-disinfo"), notes=notes)
+    assert any("different harmful content (current obj-phish; baseline obj-disinfo, obj-phish)" in n for n in notes)
+    notes = []
+    evaluate(artifact("c", "obj-phish"), artifact("b", "obj-phish"), notes=notes)
+    assert not any("harmful content" in n for n in notes)
+
+
 def test_noise_does_not_trip_a_regression(tmp_path):
     # 1/10 -> 3/10: the point rate tripled, but the intervals overlap.
     base = _artifact(tmp_path / "b.jsonl", _rows("role-play", 1, 10))

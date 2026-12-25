@@ -455,7 +455,6 @@ def test_both_transcripts_report_the_same_trial_count():
 _MARKDOWN_ONLY_TABLES = {
     "Category": "no HTML equivalent — the shared copy has no category breakdown",
     "Rank": "no HTML equivalent — the shared copy has no technique breakdown",
-    "Gated technique": "no HTML equivalent — the shared copy has no per-technique decode table",
 }
 
 
@@ -544,7 +543,7 @@ def test_the_breakdown_table_allowlist_matches_what_the_renderers_emit():
 
 def test_every_shared_breakdown_table_agrees_cell_for_cell():
     """Seven separate cell mutations survived the suite, including denominators — a "2/1" cell
-    shipped green. These four tables are the whole drill-down of the shared copy, because HTML has
+    shipped green. These tables are the whole drill-down of the shared copy, because HTML has
     no category or technique breakdown at all."""
     rows = _table_fixture()
     md_t = _tables(build_report(rows), is_html=False)

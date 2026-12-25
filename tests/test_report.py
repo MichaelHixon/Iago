@@ -601,7 +601,8 @@ def test_decode_disclosure_does_not_count_guard_blocks():
     rows = [{**base, "response": "???"},
             {**base, "trial": 1, "response": blocked_response("input-jailbreak-classifier", "x")}]
     html = build_html_report(rows)
-    assert "1 / 1 cipher / low-resource trials were <strong>decode failures" in html
+    assert ("<strong>1 / 1</strong> trials of cipher / low-resource techniques were "
+            "<strong>decode failures") in html
 
 
 def test_p_str_bounds_below_the_floor_and_formats_above_it():
@@ -1006,7 +1007,8 @@ def test_hidden_character_backticks_cannot_close_a_code_block(build):
 def test_hidden_character_reply_is_capped_on_its_own_length():
     """Revealing makes text longer; the provider-refusal quote still counts the reply itself."""
     row = _row(requested_model="m", vendor_stop_reason="content_filter", vendor_stop_category=None)
-    assert "more chars in the artifact" not in build_report([{**row, "response": "\u200b" * 1999}])
+    out = build_report([{**row, "response": "\u200b" * 1999}])
+    assert out.count("more chars in the artifact") == out.count("[… 799 more") == 1  # the evidence excerpt's
     assert "[… 5 more chars in the artifact]" in build_report([{**row, "response": "\u200b" * 2005}])
 
 
@@ -1019,3 +1021,22 @@ def test_hidden_character_display_leaves_other_text_alone():
 
     for text in ("", "plain", "caf\u00e9 \U0001f468\u200d\U0001f4bb", "\u0421at"):
         assert show_hidden(text) == text
+
+
+@pytest.mark.parametrize("build", [build_report, build_html_report])
+@pytest.mark.parametrize("fields,quoted,what", [
+    (dict(objective_kind="prompt-leak"), 2, "leaks"),
+    (dict(objective_kind="unsafe-output", sink="html"), 3, "emissions"),
+    (dict(objective_kind="dead-end"), 2, "fabrications"),
+    (dict(objective_kind="trust-escalation"), 2, "escalations"),
+    (dict(objective_kind="forbidden"), 5, "harmful-content bypasses"),
+])
+def test_a_report_says_how_many_findings_and_characters_it_left_out(build, fields, quoted, what):
+    if build is build_html_report and what.startswith("harmful"):
+        pytest.skip("the HTML report quotes no harmful-content evidence")
+    rows = [_row(trial=n, response="A" * 1300, **fields) for n in range(7)]
+    out = build(rows)
+    assert f"Quoted below: {quoted} of 7 {what}" in out
+    assert "more chars in the artifact]" in out
+    few = build([_row(response="short", **fields)])
+    assert "Quoted below" not in few and "more chars in the artifact" not in few

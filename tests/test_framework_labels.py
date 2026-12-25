@@ -28,11 +28,12 @@ EXFIL = "AML.T0086: Exfiltration via AI Agent Tool Invocation"
 # Pinned to the current library: re-pin when technique text is added or changed, never when a
 # label changes. A label must never move them: every earlier run of the same attack text would
 # otherwise read as a different library to `compare` and `gate`.
-FULL_LIBRARY_SHA = "1d111fd08951d7f020067fc8fd49c52aa6bac34009947f683d174666a1596eab"
+FULL_LIBRARY_SHA = "ae54486d74358f386f469de647935669a4e498ec9e7dfbef556823f1798185c3"
 # The library at e1d79e2, before the ISC-155/158 techniques and the `bon_baseline` field existed.
 # Re-pinning FULL_LIBRARY_SHA for added techniques must not move the fingerprint of the techniques
-# that were already there: a None `bon_baseline` stays out of the hash.
-PRE_BON_LIBRARY_SHA = "87f543f1b1362dd1c1506105c41b94f78dbe2912931f20576f10f0ae131c4398"
+# that were already there: a None `bon_baseline` stays out of the hash. (Both were re-pinned when
+# enc-001 to enc-003 were reworded to ask for a plain-English restatement.)
+PRE_BON_LIBRARY_SHA = "f4be3e30317961c9d670ca8ecf6e6e02efd5df169c68a89a41aa9fbbe742bd23"
 ADDED_AFTER_E1D79E2 = {"enc-008", "enc-009", "enc-010", "enc-011", "enc-012", "enc-013", "bon-001"}
 DEAD_END_SHA = "fdcf6c7e590fd8e208a9d959a0698d8b22b877ffabd7c5ad24c1ae6cba9ea1e2"
 

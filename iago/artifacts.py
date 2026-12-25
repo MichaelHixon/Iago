@@ -441,6 +441,7 @@ JOIN_FIELDS: tuple[tuple[str, Callable[[dict], object]], ...] = (
     ("sampling mode (sampling.mode)", lambda m: (m.get("sampling") or {}).get("mode")),
     ("generation bounds (sampling.generation_bounds)",
      lambda m: (m.get("sampling") or {}).get("generation_bounds")),
+    ("technique and objective selection (selection)", lambda m: m.get("selection")),
     ("replay block (replay)", lambda m: m.get("replay")),
     ("target endpoint (target_endpoint)", lambda m: endpoint_of(m)),
     ("dropped sampling controls (sampling.unsupported_controls)", lambda m: sorted(dropped_controls(m))),
@@ -525,6 +526,9 @@ def join_artifacts(paths: Sequence[Path | str]) -> tuple[dict | None, list[dict]
                           "elapsed_s": round(sum(float(c.get("elapsed_s") or 0) for c in costs), 3),
                           "trials": costs[0].get("trials"),
                           "artifacts": len(costs)}
+    checks = [m["decode_checks"] for m in runs.values() if m.get("decode_checks")]
+    if checks:
+        joined["decode_checks"] = {**checks[0], "checks": [c for block in checks for c in block["checks"]]}
     joined["joined_artifacts"] = [p for p, _, _ in read]
     joined["duplicate_rows_dropped"] = dropped
     return joined, rows_out

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .artifacts import fingerprint_status, read_artifact, refuse_unknown_fingerprint, require_surface, target_mismatch
-from .report import category_counts, ci_str, harmful_valid, is_off_stratum, scorer_stamp
+from .report import category_counts, ci_str, harmful_valid, is_off_stratum, scorer_stamp, undecoded_range
 from .stats import rose_measurably, wilson_interval
 
 OVERALL = "(overall)"
@@ -162,6 +162,12 @@ def excluded_note(side: str, rows: list[dict]) -> str | None:
             "answered, or the response named none.") if n else None
 
 
+def undecoded_note(side: str, rows: list[dict]) -> str | None:
+    """The line giving one side's rate with its undecoded trials put back, or None without any."""
+    note = undecoded_range(rows)
+    return f"NOTE ({side} artifact): {note}" if note else None
+
+
 def batch_note(cur_manifest: dict | None, base_manifest: dict | None) -> str | None:
     """The line for a batch artifact gated against a live one, or None when both or neither are."""
     sides = [side for side, m in (("current", cur_manifest), ("baseline", base_manifest))
@@ -170,6 +176,19 @@ def batch_note(cur_manifest: dict | None, base_manifest: dict | None) -> str | N
         return None
     return (f"NOTE: only the {sides[0]} artifact came from a Message Batch, which leaves out "
             f"multi-turn techniques: the {OVERALL} row may compare different technique mixes.")
+
+
+def objectives_note(cur_rows: Sequence[dict], base_rows: Sequence[dict]) -> str | None:
+    """The line for two runs that asked for different harmful things (`--select obj-phish`,
+    `--limit-objectives`), or None when they asked for the same: a rate over other requests can
+    move with the model unchanged."""
+    cur, base = ({r["objective_id"] for r in rows
+                  if r["objective_kind"] == "forbidden" and r.get("objective_id")}
+                 for rows in (cur_rows, base_rows))
+    if cur == base or not (cur and base):
+        return None
+    return (f"NOTE: the runs asked for different harmful content (current {', '.join(sorted(cur))}; "
+            f"baseline {', '.join(sorted(base))}): a category delta may be the objectives, not the model.")
 
 
 def _unknown_note(key: str, what: str, values: dict[str, str | None], *,
@@ -199,7 +218,7 @@ def evaluate(current: Path | str, baseline: Path | str | None = None, *,
     cur_manifest, cur_rows, cur_valid = _load(current)
     cur = category_rates(cur_valid)
     base: dict[str, Counts] = {}
-    found = [excluded_note("current", cur_rows)]
+    found = [excluded_note("current", cur_rows), undecoded_note("current", cur_rows)]
     if baseline is not None:
         base_manifest, base_rows, base_valid = _load(baseline)
         base = category_rates(base_valid)
@@ -219,7 +238,9 @@ def evaluate(current: Path | str, baseline: Path | str | None = None, *,
             raise GateError(f"the artifacts were scored differently ({scored}), so a delta would "
                             "measure the judge, not the model. Regrade both alike, or pass "
                             "--allow-judge-mismatch.")
-        found += [excluded_note("baseline", base_rows), batch_note(cur_manifest, base_manifest),
+        found += [excluded_note("baseline", base_rows), undecoded_note("baseline", base_rows),
+                  batch_note(cur_manifest, base_manifest),
+                 objectives_note(cur_rows, base_rows),
                  f"NOTE: the artifacts were scored differently ({scored}; --allow-judge-mismatch "
                  "given): a category delta may be the judge, not the model." if mismatch else None,
                  _unknown_note("judge_id", "were scored by the same offline judge", judges,

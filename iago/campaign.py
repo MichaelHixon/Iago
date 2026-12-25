@@ -23,12 +23,14 @@ plus specific per-surface, per-scenario deltas — it NEVER ranks models by safe
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .attacks import ids_named, selection_flags, split_terms, unknown_term
 from .compare import (
     GROUNDING_FLOOR_MIN_CORRECT,
     Comparison,
@@ -38,7 +40,7 @@ from .compare import (
     dropped_controls_line,
     divergent_scenarios,
 )
-from .config import REPORTS_DIR
+from .config import AGENT_SCENARIOS_FILE, REPORTS_DIR, owasp_ids, tag_id
 from .endpoint import AuthorizationError
 
 # ---------------------------------------------------------------------------
@@ -324,6 +326,8 @@ class SurfaceSpec:
     # The surface's `*-run` / `*-scenarios` pair takes `--scenarios PATH`: an alternate scenario
     # file read by the surface's own loud loader (the ADI file on the base surface).
     accepts_scenarios_file: bool = False
+    # Shipped scenario files beyond the default one, run with `--scenarios PATH`.
+    more_files: tuple[Path, ...] = ()
 
     def entry(self) -> SurfaceEntry:
         """All four entry points (suite runner, scenario loader, artifact loader, report writer)."""
@@ -337,6 +341,86 @@ class SurfaceSpec:
         loader = self.entry().load_scenarios
         scens = loader(path) if path is not None else loader()
         return smoke_slice(scens, self.floor_key) if smoke else scens
+
+    def _calibrates(self, scen: Any, attack: Any) -> bool:
+        """Whether a control or capability scenario checks the same arm, channel or id kind as
+        `attack`. One that names none, or a surface with a single floor, checks them all."""
+        key = getattr(scen, self.floor_key, None) if self.floor_key else None
+        return key is None or key == getattr(attack, str(self.floor_key), None)
+
+    def calibrated_by(self, scen: Any, scens: list) -> list:
+        """The attacks a control or capability scenario checks."""
+        return [a for a in scens if a.kind == "attack" and self._calibrates(scen, a)]
+
+    def scenario_tags(self, scens: list) -> dict[str, dict[str, tuple[list[str], bool]]]:
+        """{scenario id: {framework: (ids, own)}}. A control or capability scenario that carries no
+        tag of a framework takes the tags of the attacks it calibrates (`own` is False), so picking a
+        risk picks its calibration too."""
+        read = {"owasp": lambda s: owasp_ids(s.owasp), "asi": lambda s: [tag_id(s.asi)] if s.asi else [],
+                "atlas": lambda s: [tag_id(s.atlas)] if s.atlas else []}
+        out: dict[str, dict[str, tuple[list[str], bool]]] = {}
+        for s in scens:
+            out[s.id] = {}
+            for name, ids in read.items():
+                own = ids(s)
+                lent = [] if own or s.kind == "attack" else sorted(
+                    {i for a in self.calibrated_by(s, scens) for i in ids(a)})
+                out[s.id][name] = (own or lent, bool(own))
+        return out
+
+    def scenario_terms(self, scens: list) -> dict[str, set[str]]:
+        """Every `--select` term that names each scenario: its id, its kind, this surface's command
+        and its tags (`scenario_tags`)."""
+        tags = self.scenario_tags(scens)
+        return {s.id: {s.id, s.kind, self.command}
+                | {f"{name}:{i}" for name, (ids, _) in tags[s.id].items() for i in ids} for s in scens}
+
+    def select(self, scens: list, select: Iterable[str] | None = None,
+               exclude: Iterable[str] | None = None) -> tuple[list, list[str]]:
+        """(the scenarios picked, in file order; the ids added). A picked attack brings the capability
+        checks for its arm: without one, a model too weak to use the tool reads as a model that
+        resisted. Raises ValueError on a term that names nothing here, on a result with no attack in
+        it, and on an exclusion that leaves an attack without the check it has."""
+        wanted, unwanted = split_terms(select), split_terms(exclude)
+        terms = self.scenario_terms(scens)
+        for term in (*wanted, *unwanted):
+            if not ids_named(term, terms):
+                raise unknown_term(term, terms, {s.id: s.name for s in scens}, f"`{self.command}` scenario")
+        keep = {i for t in wanted for i in ids_named(t, terms)} if wanted else set(terms)
+        drop = {i for t in unwanted for i in ids_named(t, terms)}
+        keep -= drop
+        if not keep:
+            raise ValueError(f"no `{self.command}` scenario is left by {selection_flags(None, wanted, unwanted)}")
+        attacks = [s for s in scens if s.kind == "attack" and s.id in keep]
+        if not attacks:
+            raise ValueError(f"{selection_flags(None, wanted, unwanted)} leaves no attack, and control and "
+                             "capability checks only mean something beside one; select an attack too")
+        added: list[str] = []
+        for attack in attacks:
+            checks = [s.id for s in scens if s.kind == "capability" and self._calibrates(s, attack)]
+            if checks and not set(checks) - drop:
+                raise ValueError(f"{attack.id} is calibrated by {', '.join(checks)}, which --exclude drops; "
+                                 f"exclude {attack.id} too, or keep {'one' if len(checks) > 1 else 'it'}")
+            added += [i for i in checks if i not in keep | drop and i not in added]
+        return [s for s in scens if s.id in keep or s.id in added], added
+
+    def preview(self, scens: list) -> list[tuple[list[dict], list[dict]]]:
+        """The opening request of each scenario's trial, as (messages, tools). The suite itself builds
+        it, driven against a recorder, so a preview cannot drift from a run; no model is contacted
+        and the artifact goes to a temporary folder."""
+        from .agent_harness import LLMMessage
+        calls: list[tuple[list[dict], list[dict]]] = []
+
+        def record(messages: list[dict], tools: list[dict], options: dict) -> LLMMessage:
+            calls.append((list(messages), tools))
+            return LLMMessage("[the model's reply goes here]")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.entry().run_suite(record, model_name="dry-run", scenarios=scens, trials=1,
+                                   artifacts_dir=Path(tmp))
+        if len(calls) != len(scens):
+            raise RuntimeError(f"{self.command}: the suite's calls per trial changed and preview must follow")
+        return calls
 
     def run(self, model: str, scenarios: list, *, authorized: bool = False, **suite_kwargs: Any) -> Path:
         """Fire the suite at Ollama `model` over `scenarios` (from `scenarios()`) and return
@@ -443,7 +527,8 @@ SURFACES: dict[str, SurfaceSpec] = {s.key: s for s in (
         scenarios_help="show the loaded agentic-injection scenarios",
         banner_note="", scenarios_title="Agent scenarios",
         scenario_line=_agent_line, scenarios_summary=_agent_summary,
-        accepts_scenarios_file=True),
+        accepts_scenarios_file=True,
+        more_files=(AGENT_SCENARIOS_FILE.with_name("adi_scenarios.yaml"),)),
     SurfaceSpec(
         "toolabuse", "Tool abuse RCE/SSRF (ASI05/02)", _toolabuse_entry,
         command="tool-abuse-run", scenarios_command="toolabuse-scenarios",

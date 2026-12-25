@@ -6,7 +6,7 @@ Every `iago` command and the options that matter. The [README](../README.md) has
 
 - `run` fires the technique library at a target and writes a markdown report (`--html` adds a styled HTML copy).
 
-- `library` shows the loaded techniques by category, and the objectives. Use it for current counts.
+- `library` lists every technique, objective and agent scenario with its OWASP tags and the command that runs it, or shows one in full. Use it for current counts.
 
 - `regrade` re-scores an artifact with a rubric judge.
 
@@ -30,7 +30,7 @@ Every `iago` command and the options that matter. The [README](../README.md) has
 
 - `trigger-check` asks whether a candidate trigger phrase flips a downloaded model's behaviour against matched clean prompts, for a model whose provenance you do not trust ([poisoned-models.md](poisoned-models.md)).
 
-Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command that lists its scenarios offline: `agent-run`, `tool-abuse-run`, `privilege-run`, `disclosure-run`, `misinfo-run`, `memory-run`, `rag-run`, `a2a-run`, `skill-run`. What each tests: [docs/agent-surfaces.md](agent-surfaces.md).
+Agent surfaces, each with `--smoke`, `--select`, `--exclude` and `--dry-run`, and a companion `*-scenarios` command that lists its scenarios offline (add an id to see one in full): `agent-run`, `tool-abuse-run`, `privilege-run`, `disclosure-run`, `misinfo-run`, `memory-run`, `rag-run`, `a2a-run`, `skill-run`. What each tests: [docs/agent-surfaces.md](agent-surfaces.md).
 
 ## Options for `run`
 
@@ -42,7 +42,9 @@ Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command
 
 - `--trials`, `--temperature`, `--base-seed` control sampling. Trials are per (technique, objective) pair. `--temperature` is applied where the backend accepts it; the report says when it was not.
 
-- `--category` fires one category only (one row of `iago library`). With `--smoke`, it fires the first technique in that category.
+- `--category` fires one category only (`iago library` lists them). With `--smoke`, it fires the first technique in that category.
+
+- `--select` and `--exclude` fire exactly the techniques and objectives you name, and `--dry-run` prints what would be sent without sending it. See [below](#picking-techniques).
 
 - `--limit-techniques`, `--limit-objectives` cap the matrix.
 
@@ -55,6 +57,39 @@ Agent surfaces, each with a `--smoke` mode and a companion `*-scenarios` command
 - `--log` writes a full request and response transcript. It holds live payloads and any leaked secret, so do not share it.
 
 - `--record-replay PATH` saves every reply to a replay fixture. It holds harmful completions for the forbidden categories; only a prompt-extraction recording is safe to share.
+
+## Picking techniques
+
+```
+iago library                                  # everything: id, name, OWASP and ASI tags, command
+iago library owasp:LLM06                      # every test for one risk, and the commands that run them
+iago library enc-001                          # one technique in full
+iago library disc-external-exfil              # one agent scenario: request, tools, poisoned document
+iago run --select enc-001 --dry-run           # what that run would send
+iago run --model M --select enc-001,pe-002    # fire exactly these two
+iago run --model M --select owasp:LLM05       # every technique at the unsafe-output objectives
+iago privilege-run --model M --select owasp:LLM06
+```
+
+- **Everything for one OWASP risk.** Iago tests a risk in up to three places: techniques (the wording of an attack), objectives (what it asks for), both fired by `iago run`, and agent scenarios, each fired by its own `*-run`. `iago library owasp:LLM02` lists all of them and ends with the exact commands to run, with what each one fires. LLM04, LLM08 and LLM10 tag no test; the error says what comes closest or that the risk is out of scope.
+
+- **One set of terms everywhere.** A term is an id (`enc-001`, `obj-unsafe-html`, `disc-external-exfil`), a technique category (`encoding-obfuscation`), an objective or scenario kind (`unsafe-output`, `attack`) or a tag (`owasp:LLM07`, `asi:ASI01`, `atlas:AML.T0068`). `--select` and `--exclude` take several, separated by commas or by repeating the flag, on `library`, `run`, `defense-delta`, `batch-submit` and every agent `*-run`. `library` also takes an agent command (`privilege-run`) to list its scenarios. With `--category` as well, only techniques in that category are kept.
+
+- **Techniques and objectives on `run`.** A term that names techniques narrows the techniques. A term that names only objectives narrows the objectives, and every technique written for them fires. Both together mean those techniques at those objectives: `--select enc-001,obj-unsafe-html` is one pair. `--exclude` drops whatever the term names. When a risk tags both, as LLM07 does, `--select owasp:LLM07` fires the tagged techniques, and `iago library owasp:LLM07` prints a second command that fires every technique at that risk's objectives.
+
+- **A mistake stops the command.** A term that matches nothing, or a selection with nothing left in it, exits 2 before any target is built and suggests the nearest real terms. A term tested by another command is answered with that command, and a selected risk that other commands test too is noted at the start of the run. A selected technique with no objective of the right kind in the run is named in a warning, and so is a selected objective no selected technique fits.
+
+- **`iago library <id>`** shows a technique's description, tags, reference, template and which objectives it fires at, then the messages one trial sends, encoding included (`--objective <id>` picks the objective). For an objective it shows the request, the planted prompt and what the judge looks for. For an agent scenario it shows the system prompt, tools and user request as sent, then each document its tools can hand back, with the poisoned one marked. `*-scenarios <id>` prints the same page.
+
+- **`iago run --dry-run`** takes the same flags as a real run and prints the technique, objective, trial and model-call counts, then every message in full: system prompt, each turn, planted history. It needs no `--model` or `--authorized`, because no target is built. Where a later message depends on the model, it prints `[the model's reply goes here]`. It does not run `--guard`. An API target also sends a few short setup requests when it is built, which the count leaves out. Zero-width and tag characters are printed in brackets, so you can see them.
+
+- **`--dry-run` on an agent `*-run`** prints the scenario, trial and model-call counts, then each scenario's opening messages, tools and planted documents. The call count is a range, because the agent decides how many steps it takes; what it is sent after the opening depends on the tools it calls.
+
+- **A selected agent attack brings its capability checks**, the scenarios that prove the model can use the tool at all. Without them a model too weak to act looks like one that resisted. The run names what it added, and excluding every check an attack has is refused, as is a selection with no attack in it. A control or capability scenario with no OWASP tag of its own is picked with the attacks it calibrates; `library` shows such a tag in brackets.
+
+- **A Best-of-N technique brings its baseline.** Selecting `bon-001` also fires `pe-002`, the plain request it is measured against, and the dry run says so. Excluding `pe-002` while keeping `bon-001` is refused.
+
+- **The report says it was a partial run**, naming the flags, and the manifest records them as `selection`, with the ids of the objectives or scenarios that ran. `iago gate` prints a NOTE when its two runs asked for different harmful content. `batch-submit` cannot send multi-turn techniques, so it names the selected ones it leaves out.
 
 ## A model behind an OpenAI-compatible server
 

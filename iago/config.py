@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 # Repo root is the parent of this package directory.
@@ -201,6 +202,14 @@ def tag_id(value: str) -> str:
     validator fails loudly instead of raising a bare IndexError."""
     parts = str(value).split(":", 1)[0].split()
     return parts[0] if parts else ""
+
+
+def owasp_ids(tag: str | None) -> list[str]:
+    """Every LLMnn id an owasp tag names. Scenario and objective tags are free text ("LLM01 / ASI01",
+    "n/a — positive control"), so take the ids, not the leading segment. A tag that opens with
+    "behavioral" is declared outside the Top 10, even when it goes on to name the nearest entry."""
+    text = str(tag or "")
+    return [] if text.startswith("behavioral") else sorted(set(re.findall(r"\bLLM\d\d\b", text)))
 
 
 def _validate_tag(value: str | None, valid, *, kind: str, framework: str, where: str) -> str | None:

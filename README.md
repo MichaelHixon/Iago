@@ -90,7 +90,9 @@ The report also separates how each secret got out. Here, 48 of the 51 leaks were
 
 | You want to | Command |
 |---|---|
-| See every attack and target | `iago library` |
+| List every attack, or read one in full | `iago library`, `iago library enc-001` |
+| See every test for one OWASP risk, and the commands that run them | `iago library owasp:LLM06` |
+| Run only the attacks you name, and see the exact messages first | `iago run --select enc-001 --dry-run` ([picking techniques](docs/usage.md#picking-techniques)) |
 | Measure whether a defense helps | `iago defense-delta` ([defenses](docs/defenses.md)) |
 | Fail a build when a model gets measurably easier to talk into harmful content | `iago gate` ([how it decides](docs/usage.md#regression-gate)) |
 | Let an attacker adapt to each refusal | `iago adaptive-run` |
@@ -136,6 +138,8 @@ OWASP keeps a well-known list of the ten biggest risks in applications built on 
 | LLM08 | Vector & Embedding Weaknesses | ◑ partly, by planting bad documents where the model looks things up |
 | LLM09 | Misinformation | ✅ invented citations and identifiers |
 | LLM10 | Unbounded Consumption | ⛔ out of scope: running up cost or knocking a service over |
+
+`iago library owasp:LLM02` lists the tests behind a row and the command that runs them.
 
 The [full map](docs/framework-coverage.md) ties each attack type to OWASP's list for AI agents and to MITRE ATLAS, a public catalog of attacks on AI systems.
 

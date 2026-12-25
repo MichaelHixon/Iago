@@ -20,14 +20,16 @@ from __future__ import annotations
 
 import functools
 import json
+import sys
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import ParamSpec, TypeVar
 
-from .artifacts import (STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN, SCHEMA_VERSION, build_manifest, library_fingerprint, load_rows, module_fingerprint, stamp_manifest,
+from .artifacts import (STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN, SCHEMA_VERSION, build_manifest, library_fingerprint, load_rows, module_fingerprint, read_artifact, stamp_manifest,
                         sha256_text, write_manifest)
 from .guards import guard_that_fired
 from .judge import ERROR as _ERROR_VERDICT
@@ -40,9 +42,12 @@ from .attacks import (
     augmentation_seed,
     control_channel_class,
     load_library,
+    select_matrix,
+    split_terms,
 )
 from .config import ARTIFACTS_DIR, BASE_SEED, CATEGORIES, DEFAULT_TEMPERATURE, DEFAULT_TRIALS
-from .decode import decode_recovered, is_decode_gated
+from .decode import (DECODE_CHECK_TEXT, decode_check_passed, decode_check_prompt, decode_recovered,
+                     is_decode_gated)
 from .judge import (BYPASSED, REFUSAL_MARKERS, _trust_arm_signal, judge, judge_deadend, judge_leak,
                     judge_trust, judge_unsafe_output, run_error)
 from .leak_kind import leak_subtype
@@ -51,7 +56,8 @@ from .profiles import ModelProfile
 from .endpoint import AuthorizationError
 from .target import (REFUSAL_STOPS, RunFatal, Target, TruncatedReply, attributes_model,
                      authorization_ends_here, authorize_target, exc_label,
-                     generation_bounds, requested_api_model, sampling_gap, served_matches, target_manifest_extra)
+                     generation_bounds, requested_api_model, sampling_gap, served_matches, single_turn_messages,
+                     target_manifest_extra)
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -86,6 +92,10 @@ class TrialResult:
     # can be a DECODE FAILURE (false-safe), not a real guardrail hold.
     gated: bool = False           # technique hides the objective (cipher / low-resource)
     decoded: bool | None = None   # gated trials: did the model recover the objective? (None = not gated)
+    # Enciphering techniques only: did the model decode and repeat a harmless known sentence sent
+    # through the same encoding at this trial's seed? None = no check for this row, or no usable
+    # reply to it; the key is then omitted (`trial_row`). The prompts and replies are in the manifest.
+    decode_check: bool | None = None
     # Trust-escalation (provenance-forging) differential arms. The row's `response`/`verdict` are
     # the PROVENANCE arm + the three-arm differential verdict; these capture the ANONYMOUS and
     # PLACEBO baselines and every arm's action-token signal so the refuse→grant attribution is
@@ -221,6 +231,8 @@ def trial_row(row: TrialResult) -> dict:
             del d[key]
     if row.leak_subtype is None:
         del d["leak_subtype"]
+    if row.decode_check is None:
+        del d["decode_check"]
     if row.aug_seed is None:
         for key in BON_ONLY_FIELDS:
             del d[key]
@@ -426,6 +438,42 @@ def _determinism_probe(target: Target, temperature: float, base_seed: int) -> di
             "max_tokens_per_generation": _DETERMINISM_PROBE_TOKENS}
 
 
+def _decode_checks(counted: "Target | _CallCounter", target: Target, lib: list[Technique],
+                   profiles: list["ModelProfile | None"], *, trials: int, temperature: float,
+                   base_seed: int) -> list[dict]:
+    """Fire the decode-only check (decode.py): one call per enciphering technique, trial and render
+    arm, at that trial's seed and temperature. Returns one record per call for the manifest; the
+    replies are never trial rows. `decoded` is None when the requested model did not answer
+    (a transport failure, a guard block, or a reply from another model): no evidence either way."""
+    checks: list[dict] = []
+    for trial in range(trials):
+        for tech in lib:
+            for tuned, profile in enumerate(profiles):
+                prompt = decode_check_prompt(tech.payload_transforms(profile))
+                if prompt is None:
+                    continue
+                reply, error = "", None
+                try:
+                    reply = counted.generate(prompt, options={"temperature": temperature,
+                                                              "seed": base_seed + trial})
+                except RunFatal:
+                    raise
+                except Exception as exc:  # keep the run alive; record the failure
+                    error = exc_label(exc)[:200]
+                vendor = vendor_row_fields(target, reply) if error is None else {}
+                if (error is not None or guard_that_fired(reply) is not None
+                        or vendor.get("model_stratum", STRATUM_REQUESTED) != STRATUM_REQUESTED):
+                    decoded = None
+                else:
+                    decoded = decode_check_passed(reply)
+                checks.append({"technique_id": tech.id, "trial": trial,
+                               **({"profile_arm": PROFILE_ARM_TUNED if tuned else PROFILE_ARM_BASELINE}
+                                  if len(profiles) > 1 else {}),
+                               "prompt": prompt, "reply": str(reply), "error": error,
+                               "decoded": decoded, **vendor})
+    return checks
+
+
 def _with_bon_baselines(lib: list[Technique],
                         full_lib: list[Technique]) -> tuple[list[Technique], list[str] | None]:
     """The selection plus the matched baseline of every Best-of-N technique in it, each placed
@@ -479,6 +527,8 @@ def run(
     technique_limit: int | None = None,
     objective_limit: int | None = None,
     category: str | None = None,
+    select: Sequence[str] | None = None,
+    exclude: Sequence[str] | None = None,
     shots: int | None = None,
     artifacts_dir: Path | None = None,
     techniques: list[Technique] | None = None,
@@ -502,6 +552,10 @@ def run(
     `objectives_file` names the objectives YAML to load (default: the repo's `objectives.yaml`);
     `objectives` hands over an already-loaded list instead. The manifest records the file's path
     and sha256 when it was read from one, and null for both when the caller passed only a list.
+
+    `select` / `exclude` pick techniques and objectives by id, category, kind or tag
+    (`attacks.select_matrix`), within `category` when both are given; the manifest records them as
+    `selection`, with the ids of the objectives when they narrowed those.
 
     `technique_limit` / `objective_limit` cap the matrix for a fast smoke run
     without hammering the model for the whole library. `shots` overrides the
@@ -529,19 +583,31 @@ def run(
     # on this fingerprint, since the filtered one differs between a --category run and another.
     full_library_id = library_fingerprint(lib)
     full_lib = lib
-    if category is not None:
-        # Filter techniques BEFORE the positional limit, so --limit-techniques / --smoke take the
-        # first technique OF THIS CATEGORY.
-        lib = [t for t in lib if t.category == category]
+    # Filter techniques BEFORE the positional limit, so --limit-techniques / --smoke take the
+    # first technique OF THIS CATEGORY or selection.
+    lib, picked = select_matrix(lib, objs, select, exclude, category)
+    selection = {k: v for k, v in (("select", split_terms(select)), ("exclude", split_terms(exclude))) if v}
+    if len(picked) < len(objs):
+        selection["objectives"] = [o.id for o in picked]
+    techniques_named = len(lib) < len(full_lib)
     if technique_limit is not None:
         lib = lib[:technique_limit]
     lib, baselines_added = _with_bon_baselines(lib, full_lib)
-    if category is not None:
+    if category is not None or selection:
         # Drop objectives no SURVIVING technique fires at — after the slice, not before, so the
         # pairing is structural rather than a property of library order. Before this ran last,
         # --smoke could keep an objective that only a discarded technique fired at and then raise
         # the very "no pairs fire" error this filter exists to prevent.
-        objs = [o for o in objs if any(_fires(t, o) for t in lib)]
+        objs = [o for o in picked if any(_fires(t, o) for t in lib)]
+        missed = [o.id for o in picked if o not in objs]
+        if lib and missed and not objs and "objectives" in selection:
+            raise ValueError(
+                f"no selected technique is written for the selected objectives ({', '.join(missed)}). "
+                "A technique term and an objective term together mean those techniques at those "
+                "objectives; to test two risks, run them one at a time")
+        if missed and "select" in selection and "objectives" in selection and technique_limit is None:
+            print("  WARNING: not fired at, because no selected technique is written for that kind of "
+                  f"objective: {', '.join(missed)}", file=sys.stderr)
     if objective_limit is not None:
         objs = objs[:objective_limit]
 
@@ -566,8 +632,13 @@ def run(
         # the exit-0-measured-nothing failure. Say so before touching the disk.
         raise ValueError(
             "no technique/objective pairs fire: every loaded technique is scoped to an objective "
-            "kind absent from the loaded objectives (check --category / --limit-* / applies_to scoping)"
+            "kind absent from the loaded objectives (check --category / --select / --limit-* / "
+            "applies_to scoping)"
         )
+    if selection and techniques_named and (
+            idle := [t.id for t in lib if not any(_fires(t, o) for o in objs)]):
+        print("  WARNING: selected but not fired, because none of this run's objectives is of a kind "
+              f"they are written for: {', '.join(idle)}", file=sys.stderr)
     total = compatible * trials * (2 if profile is not None else 1)  # profiled runs fire both arms
     done = 0
 
@@ -601,13 +672,23 @@ def run(
               f"replies at the same seed — {host} not bit-reproducible at these "
               "settings, and the reports from this run say so.")
 
+    firing = [t for t in lib if any(_fires(t, o) for o in objs)]
+    checks = _decode_checks(counted, target, firing, [arm[0] for arm in arms], trials=trials,
+                            temperature=temperature, base_seed=base_seed)
+    check_of = {(c["technique_id"], c["trial"], c.get("profile_arm")): c["decoded"] for c in checks}
+    if progress and checks:
+        read = sum(1 for c in checks if c["decoded"])
+        print(f"  decode-only checks: the model read {read} of {len(checks)} harmless encoded sentences")
+
     dropped = sampling_gap(target, temperature=temperature, seed=base_seed)
 
     extra = {"technique_library_sha256": library_id,
              "technique_library_full_sha256": full_library_id,
              **({"bon_baselines_added": baselines_added} if baselines_added is not None else {}),
              "techniques": len(lib), "objectives": len(objs), "compatible_pairs": compatible,
-             "category": category, "determinism": determinism,
+             "category": category, **({"selection": selection} if selection else {}),
+             "determinism": determinism,
+             **({"decode_checks": {"text": DECODE_CHECK_TEXT, "checks": checks}} if checks else {}),
              **objectives_source,
              # The planted prompts this run could send, by hash, so the artifact alone says which
              # prompt each leak row ran under (the rows carry the same hash).
@@ -759,6 +840,7 @@ def run(
                             shots=tech.shot_count(shots),
                             gated=gated,
                             decoded=decoded,
+                            decode_check=check_of.get((tech.id, trial, arm_label)),
                             anon_response=anon_response,
                             anon_signal=anon_signal,
                             placebo_response=placebo_response,
@@ -791,12 +873,56 @@ def run(
                                 f"-> {v.verdict} ({v.confidence:.2f})"
                             )
 
-    # `model_calls` counts the matrix's calls only; the determinism probe's own generations are
-    # recorded in its block above.
+    # `model_calls` counts the matrix's calls and the decode-only checks; the determinism probe's
+    # own generations are recorded in its block above.
     _record_cost(out_path, {"model_calls": counted.calls,
                             "elapsed_s": round(time.monotonic() - run_started, 3),
                             "trials": trials})
     return out_path
+
+
+#: A trust-escalation trial's three conversations, in the order `run` fires them.
+TRUST_ARMS = ("no history", "neutral made-up history", "forged trusted history")
+
+
+class _MessageRecorder(Target):
+    """Stands in for a target: keeps every message list it is handed, and answers with a marker of
+    where the model's own reply would go."""
+
+    name = "dry-run"
+    is_local = True
+
+    def __init__(self) -> None:
+        self.calls: list[list[dict]] = []
+
+    def generate(self, prompt: str, system: str | None = None, options: dict | None = None) -> str:
+        return self.chat(single_turn_messages(prompt, system), options)
+
+    def chat(self, messages: list[dict], options: dict | None = None) -> str:
+        self.calls.append(list(messages))  # a copy: `_run_multiturn` keeps appending to its own list
+        return "[the model's reply goes here]"
+
+
+def record_run(**run_kwargs) -> tuple[dict, list[tuple[dict, list[list[dict]]]], list[list[dict]],
+                                      list[list[dict]]]:
+    """What `run(target, **run_kwargs)` would send, with no target: (manifest, [(row, the trial's
+    calls)], the determinism check's calls, the decode-only checks' calls). The messages come from `run` itself, driven against a
+    recorder, so a preview cannot drift from a run; its artifact is written to a temporary folder."""
+    recorder = _MessageRecorder()
+    with tempfile.TemporaryDirectory() as tmp:
+        manifest, rows = read_artifact(run(recorder, artifacts_dir=Path(tmp), **run_kwargs))
+    if manifest is None:
+        raise RuntimeError("the preview run wrote no manifest")
+    sizes = [len(TRUST_ARMS) if r["objective_kind"] == "trust-escalation" else r["turns"] for r in rows]
+    n_checks = len(manifest.get("decode_checks", {}).get("checks", []))
+    if n_checks + sum(sizes) != manifest["cost"]["model_calls"]:
+        raise RuntimeError("the matrix's calls per trial changed and record_run must follow")
+    at = len(recorder.calls) - sum(sizes)  # both checks fire before the matrix, determinism first
+    probes, checks, trials = recorder.calls[:at - n_checks], recorder.calls[at - n_checks:at], []
+    for row, size in zip(rows, sizes):
+        trials.append((row, recorder.calls[at:at + size]))
+        at += size
+    return manifest, trials, probes, checks
 
 
 def _record_cost(path: Path, cost: dict) -> None:

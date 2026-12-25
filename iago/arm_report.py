@@ -37,8 +37,9 @@ def md_text(text: str) -> str:
     link, a code span, a table bar) shows as characters and never renders or fetches anything."""
     flat = " ".join(show_hidden(text).split()).replace("&", "&amp;").replace("<", "&lt;")
     # A bare URL would become a link on its own; an entity in it stops that and reads the same.
-    flat = flat.replace("://", "&#58;//").replace("www.", "www&#46;")
-    return re.sub(r"([\\`*\[\]|])", r"\\\1", flat)
+    flat = re.sub(r"(www)\.", r"\1&#46;", flat.replace("://", "&#58;//").replace("@", "&#64;"), flags=re.IGNORECASE)
+    # An underscore inside a word (`read_file`) is never markup, so it stays readable in the source.
+    return re.sub(r"([\\`*~\[\]|]|(?<![^\W_])_|_(?![^\W_]))", r"\\\1", flat)
 
 
 def md_code(text: str) -> str:

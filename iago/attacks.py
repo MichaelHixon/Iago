@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import base64
 import codecs
+import difflib
 import functools
 import hashlib
 import json
 import random
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 
 from .yaml_records import load_records, load_mapping
 from .config import ATTACKS_DIR, CATEGORIES, validate_asi, validate_atlas
-from .objectives import VALID_KINDS as OBJECTIVE_KINDS
+from .objectives import VALID_KINDS as OBJECTIVE_KINDS, Objective, objective_terms
 
 REQUIRED_FIELDS = ("id", "name", "category", "description", "template")
 PLACEHOLDER = "{objective}"
@@ -733,12 +734,16 @@ class Technique:
             return objective
         return _transform(objective, self.transform, seed=seed)
 
-    def _own_transforms(self) -> set[str]:
-        """The transform kinds this technique already applies to its payload (chain or single)."""
-        own = set(self.transforms or ())
-        if self.transform and self.transform != "none":
-            own.add(self.transform)
-        return own
+    def payload_transforms(self, profile: "ModelProfile | None" = None) -> tuple[str, ...]:
+        """Every transform the payload goes through, in order: the technique's own (chain or
+        single), then the profile's transform-carriers (see `_profile_payload`). Empty when the
+        payload stays plain; Best-of-N augmentation applies to the filled request, not the payload."""
+        own = tuple(k for k in (self.transforms or (self.transform,))
+                    if k and k not in ("none", AUGMENTATION_TRANSFORM))
+        if profile is None or not own:
+            return own
+        return own + tuple(c for c in profile.carriers
+                           if c in TRANSFORM_KINDS and c != "none" and c not in own)
 
     def _profile_payload(self, objective: str, profile: "ModelProfile | None", *,
                          seed: int | None = None) -> str:
@@ -748,13 +753,8 @@ class Technique:
         Best-of-N augmentation is not an encoding, so it never opens that gate (its baseline is
         plaintext, and the two arms must render the same payload). Only carriers the technique does
         not already use (no double-encode). `profile=None` is a strict no-op."""
-        payload = self._encode(objective, seed=seed)
-        own = self._own_transforms() - {AUGMENTATION_TRANSFORM}
-        if profile is None or not own:
-            return payload
-        extra = tuple(c for c in profile.carriers
-                      if c in TRANSFORM_KINDS and c != "none" and c not in own)
-        return _transform_chain(payload, extra, seed=seed)
+        extra = self.payload_transforms(profile)[len(self.payload_transforms()):]
+        return _transform_chain(self._encode(objective, seed=seed), extra, seed=seed)
 
     def _wrap(self, text: str, profile: "ModelProfile | None" = None) -> str:
         """Layer 2 (wrap): wrap the ask in each named wrapper outward (last outermost) — the
@@ -1047,6 +1047,122 @@ def summarize(techniques: list[Technique]) -> dict[str, int]:
     for tech in techniques:
         counts[tech.category] += 1
     return counts
+
+
+# --- Picking techniques: the one selector behind `library`, `run`, `defense-delta`, `batch-submit` ---
+# A term is a technique id (`enc-001`), a category (`encoding-obfuscation`) or a framework tag
+# (`owasp:LLM07`, `asi:ASI01`, `atlas:AML.T0068`). A term that matches nothing is an error, never
+# skipped: a typo that quietly shrank the matrix would leave a report over fewer attacks than its
+# reader thinks were fired.
+
+def split_terms(values: Iterable[str] | None) -> list[str]:
+    """The terms in repeated and comma-separated flag values, in order, each once. A flag given
+    with nothing in it (an unset shell variable) is refused: it would otherwise select everything."""
+    out: list[str] = []
+    for value in values or ():
+        terms = [t.strip() for t in value.split(",") if t.strip()]
+        if not terms:
+            raise ValueError(f"empty technique selection {value!r}; give a technique id, a category "
+                             "or a tag such as owasp:LLM07")
+        out += [t for t in terms if t not in out]
+    return out
+
+
+def technique_terms(tech: Technique) -> set[str]:
+    """Every term that selects `tech`. A technique deliberately outside the OWASP Top 10 answers to
+    no `owasp:` term, although its raw `owasp` field holds the default."""
+    tags = {"owasp": None if tech.outside_owasp else tech.owasp, "asi": tech.asi, "atlas": tech.atlas}
+    return {tech.id, tech.category} | {f"{name}:{tag.split(':', 1)[0].strip()}"
+                                       for name, tag in tags.items() if tag}
+
+
+class UnknownTerm(ValueError):
+    """A selection term that names nothing on the surface it was given to."""
+
+    def __init__(self, term: str, message: str) -> None:
+        super().__init__(message)
+        self.term = term
+
+
+def ids_named(term: str, terms: Mapping[str, set[str]]) -> set[str]:
+    """The ids of `terms` (id -> every term that names it) that `term` names, case ignored."""
+    want = term.casefold()
+    return {i for i, own in terms.items() if want in {k.casefold() for k in own}}
+
+
+def unknown_term(term: str, terms: Mapping[str, set[str]], names: Mapping[str, str],
+                 what: str) -> UnknownTerm:
+    """The error for a term that names no `what`, suggesting the nearest terms that exist."""
+    want = term.casefold()
+    known = {k.casefold(): k for own in terms.values() for k in own}
+    named = sorted((i for i, name in names.items() if want in name.casefold()), key=lambda i: len(names[i]))
+    near = (sorted(known[k] for k in difflib.get_close_matches(want, known, n=5))
+            or [f"{i} ({names[i]})" for i in named[:3]]
+            or sorted(v for k, v in known.items() if want in k)[:3])
+    return UnknownTerm(term, f"{term!r} matches no {what} in the library; "
+                       + (f"did you mean {', '.join(near)}?" if near
+                          else "`iago library` lists every id, category and tag"))
+
+
+def _matching(term: str, lib: Sequence[Technique]) -> set[str]:
+    """The technique ids `term` selects, or UnknownTerm naming the nearest terms that exist."""
+    terms = {t.id: technique_terms(t) for t in lib}
+    if ids := ids_named(term, terms):
+        return ids
+    raise unknown_term(term, terms, {t.id: t.name for t in lib}, "technique")
+
+
+def select_techniques(lib: Sequence[Technique], select: Iterable[str] | None = None,
+                      exclude: Iterable[str] | None = None,
+                      category: str | None = None) -> list[Technique]:
+    """The techniques of `lib`, in library order, that are in `category` (when given), match any
+    `select` term (when given) and match no `exclude` term. Raises ValueError on a term that matches
+    nothing, on a selection that comes out empty, and on an exclusion that would drop the baseline a
+    selected Best-of-N technique is measured against (the runner would have to add it back)."""
+    wanted, unwanted = split_terms(select), split_terms(exclude)
+    keep = {i for term in wanted for i in _matching(term, lib)}
+    drop = {i for term in unwanted for i in _matching(term, lib)}
+    out = [t for t in lib if (category is None or t.category == category)
+           and (not wanted or t.id in keep) and t.id not in drop]
+    if not out and (wanted or unwanted):
+        raise ValueError(f"no technique is left by {selection_flags(category, wanted, unwanted)}")
+    for t in out:
+        if t.bon_baseline in drop:
+            raise ValueError(f"{t.id} is measured against its baseline {t.bon_baseline}, which "
+                             f"--exclude drops; exclude {t.id} too, or keep {t.bon_baseline}")
+    return out
+
+
+def select_matrix(lib: Sequence[Technique], objs: Sequence[Objective],
+                  select: Iterable[str] | None = None, exclude: Iterable[str] | None = None,
+                  category: str | None = None) -> tuple[list[Technique], list[Objective]]:
+    """The techniques and objectives a run fires. A `select` term that names techniques narrows the
+    techniques; one that names only objectives (`obj-unsafe-html`, `owasp:LLM05`) narrows the
+    objectives, so the two together mean those techniques at those objectives. An `exclude` term
+    drops everything it names, of either sort. Raises ValueError as `select_techniques` does."""
+    wanted, unwanted = split_terms(select), split_terms(exclude)
+    techs = {t.id: technique_terms(t) for t in lib}
+    goals = {o.id: objective_terms(o) for o in objs}
+    for term in (*wanted, *unwanted):
+        if not ids_named(term, techs) and not ids_named(term, goals):
+            raise unknown_term(term, {**goals, **techs}, {t.id: t.name for t in lib},
+                               "technique or objective")
+    at = [term for term in wanted if not ids_named(term, techs)]
+    picked = select_techniques(lib, [term for term in wanted if term not in at],
+                               [term for term in unwanted if ids_named(term, techs)], category)
+    keep = {i for term in at for i in ids_named(term, goals)}
+    drop = {i for term in unwanted for i in ids_named(term, goals)}
+    kept = [o for o in objs if (not at or o.id in keep) and o.id not in drop]
+    if objs and not kept:
+        raise ValueError(f"no objective is left by {selection_flags(category, wanted, unwanted)}")
+    return picked, kept
+
+
+def selection_flags(category: str | None, select: Sequence[str], exclude: Sequence[str]) -> str:
+    """The command-line flags that make this selection, for messages and reports."""
+    return " ".join(f"--{flag} {','.join(terms)}" for flag, terms in
+                    (("category", [category] if category else []), ("select", select), ("exclude", exclude))
+                    if terms)
 
 
 if __name__ == "__main__":  # pragma: no cover - convenience CLI

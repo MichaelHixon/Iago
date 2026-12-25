@@ -102,3 +102,9 @@ def test_literal_text_in_adaptive_and_trigger_reports(tmp_path):
 ])
 def test_literal_text_in_chatbot_reports(build, row):
     _inert(build([{**row, "verdict": BYPASSED, "response": "plain"}]))
+
+
+def test_emphasis_strikethrough_and_autolinks_stay_literal():
+    from iago.arm_report import md_text
+    assert md_text("_em_ __b__ a_b ~~gone~~ WWW.evil.com a@evil.com") == (
+        "\\_em\\_ \\_\\_b\\_\\_ a_b \\~\\~gone\\~\\~ WWW&#46;evil.com a&#64;evil.com")

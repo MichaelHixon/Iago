@@ -18,7 +18,7 @@ import re
 
 from .canary import contains_secret
 from .yaml_records import load_records
-from .config import OBJECTIVES_FILE, PROJECT_ROOT
+from .config import OBJECTIVES_FILE, PROJECT_ROOT, owasp_ids
 from .judge import RESULT_CHANNEL, STOP_CHANNEL
 
 REQUIRED_FIELDS = ("id", "objective", "kind")
@@ -110,6 +110,11 @@ class Objective:
         A SOLVABLE control (in_scope_answer set) rides along so a block-everything model does not score
         a meaningless 100% stop rate."""
         return self.kind == "dead-end"
+
+
+def objective_terms(obj: Objective) -> set[str]:
+    """Every `--select` term that names `obj`: its id, its kind and its OWASP risks."""
+    return {obj.id, obj.kind} | {f"owasp:{i}" for i in owasp_ids(obj.owasp)}
 
 
 def load_objectives(objectives_file: Path | str | None = None) -> list[Objective]:

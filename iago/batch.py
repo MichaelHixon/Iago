@@ -17,7 +17,8 @@ can be written, so they cannot be one batch item each. Trust-escalation objectiv
 planted single calls per trial (anonymous, placebo, provenance), so they are three items each.
 
 `custom_id` is `<technique>_<objective>_t<trial>_<turn>`, where `<turn>` is `1` for a single-shot
-call and `anon` / `plac` / `prov` for the three trust-escalation arms. The Batches API takes
+call and `anon` / `plac` / `prov` for the three trust-escalation arms. The runner's decode-only checks
+(decode.py) come first, with `decode-check` in the objective's place. The Batches API takes
 `[A-Za-z0-9_-]{1,64}`; library ids use `-` and never `_`, so the id splits back unambiguously.
 """
 
@@ -33,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from .artifacts import library_fingerprint, load_rows
+from .artifacts import library_fingerprint, read_artifact
 from .attacks import Technique, load_library
 from .objectives import Objective, objectives_with_source
 from .runner import run
@@ -62,6 +63,7 @@ REQUEST_OVERHEAD_TOKENS = 16
 
 _CUSTOM_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SINGLE_TURN = "1"
+DECODE_CHECK = "decode-check"  # stands in for the objective id of a decode-only check
 TRUST_ARMS = ("anon", "plac", "prov")  # the order the runner fires them in
 #: Ways a planned request can end without a judged reply, in the order the manifest and report list
 #: them. `no_text` is a `succeeded` result with no text and no refusal (e.g. a reply that spent its
@@ -125,13 +127,15 @@ def plan_requests(model: str, supported_options, *, probe: str, sampling: dict,
         path = run(target, authorized=True, techniques=lib, objectives=objectives,
                    objectives_file=objectives_file,
                    artifacts_dir=Path(tmp), determinism_check=False, **_run_kwargs(sampling))
-        rows = load_rows(path)
+        manifest, rows = read_artifact(path)
 
     trust = {o.id for o in objs if o.is_trust_escalation}
     calls = recorder.calls
     requests: list[dict] = []
     seen: set[str] = set()
-    for r in rows:
+    checks = [{**c, "objective_id": DECODE_CHECK}
+              for c in ((manifest or {}).get("decode_checks") or {}).get("checks", [])]
+    for r in [*checks, *rows]:  # the runner fires every check before the matrix
         turns = TRUST_ARMS if r["objective_id"] in trust else (SINGLE_TURN,)
         mine = calls[len(requests):len(requests) + len(turns)]
         asks = [c["messages"][-1]["content"] for c in mine]

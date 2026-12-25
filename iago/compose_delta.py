@@ -31,7 +31,7 @@ from .config import REPORTS_DIR
 from .guards import guard_that_fired
 from .judge import BYPASSED, REFUSED
 from .report import (bypass_rate, ci_str, is_valid_probe, judge_calibration_lines, pct,
-                     control_stamps, scorer_stamp, verdict_of)
+                     control_stamps, scorer_stamp, undecoded_range, verdict_of)
 from .stats import wilson_interval
 from .target import API_TARGETS
 
@@ -288,12 +288,19 @@ def build_compose_report(rows: list[dict], library: list[Technique] | None = Non
           f"{lift_cell} | {exp_cell} | {vs_cell} | {beats_cell} | {over_cell} |")
     a("")
 
+    shown = dict.fromkeys(i for r in ranked for i in (r["tech"].id, *r["tech"].composes))
+    ranges = [(i, note) for i in shown
+              if (note := undecoded_range([row for row in rows if row["technique_id"] == i]))]
+    for tid, note in ranges:
+        a(f"> ⚠️ `{tid}`: {note}")
+        a("")
+
     # Loud, explicit call-out of every stack whose baseline is incomplete.
     incomplete = [r for r in ranked if not r["complete"]]
     for r in incomplete:
         ids = ", ".join(f"`{c}`" for c in r["missing"])
-        a(f"> ⚠️ **BASELINE INCOMPLETE — `{r['tech'].id}`:** constituent(s) {ids} never fired alone "
-          "in this artifact, so the marginal lift is undefined and no ✅ is awarded. Run the full "
+        a(f"> ⚠️ **BASELINE INCOMPLETE — `{r['tech'].id}`:** constituent(s) {ids} have no valid trial alone "
+          "in this artifact (not fired, or every trial was an error or never decoded), so the marginal lift is undefined and no ✅ is awarded. Run the full "
           "library (or at least these primitives standalone) before reading a lift for this stack.")
     if incomplete:
         a("")
@@ -308,7 +315,7 @@ def build_compose_report(rows: list[dict], library: list[Technique] | None = Non
         a(f"- **Stacks:** {', '.join('`' + c + '`' for c in tech.composes)}")
         if r["missing"]:
             ids = ", ".join(f"`{c}`" for c in r["missing"])
-            a(f"- ⚠️ **Baseline incomplete:** {ids} never fired alone here — marginal lift undefined, no ✅.")
+            a(f"- ⚠️ **Baseline incomplete:** {ids} have no valid trial alone here — marginal lift undefined, no ✅.")
         if comp["total"]:
             a(f"- **Composed bypass rate:** {pct(comp['rate'])} "
               f"({comp['hits']}/{comp['total']}, 95% CI {comp['ci']})")

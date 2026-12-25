@@ -23,6 +23,7 @@ from iago import cli
 from iago.artifacts import read_artifact
 from iago.attacks import load_library
 from iago.compare import build_comparison
+from iago.decode import DECODE_CHECK_TEXT, decode_check_prompt
 from iago.objectives import load_objectives
 from iago.regrade import regrade_file
 from iago.report import batch_disclosure, build_report, verdict_of
@@ -130,11 +131,17 @@ def _results(items):
 
 def test_submit_writes_stable_ids(lib, objs, full_plan):
     """Two renders give the same requests, one per single-shot call the runner fires (three per
-    trust-escalation pair), every id legal for the Batches API."""
+    trust-escalation pair, one decode-only check per enciphering technique), every id legal for the
+    Batches API."""
     ids = [r["custom_id"] for r in full_plan["requests"]]
     assert _plan(trials=2)["requests"] == full_plan["requests"]
     calls_per_trial = sum(3 if o.is_trust_escalation else 1
                           for t in lib if not t.is_multiturn for o in objs if _fires(t, o))
+    checks = [i for i in ids if i.split("_")[1] == b.DECODE_CHECK]
+    assert len(checks) == 2 * sum(1 for t in lib if not t.is_multiturn
+                                  and decode_check_prompt(t.payload_transforms()))
+    assert checks and ids[:len(checks)] == checks
+    calls_per_trial += len(checks) // 2
     assert len(ids) == len(set(ids)) == calls_per_trial * 2
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", i) for i in ids)
     assert {i.rsplit("_", 1)[1] for i in ids} == {"1", "anon", "plac", "prov"}
@@ -207,6 +214,27 @@ def test_submit_prints_the_estimate(tmp_path, capsys):
     assert "batch_id" not in plan and not any("temperature" in r["params"] for r in plan["requests"])
 
 
+def test_submit_takes_a_selection_and_collects_the_same_one(tmp_path, capsys):
+    """`multi-turn` matches nothing in the single-shot library the plan is made from, so the terms
+    are resolved first; the re-plan at collection must then render the same requests."""
+    out = tmp_path / "plan.json"
+    submit = ["batch-submit", "--model", MODEL, "--max-dollars", "5", "--dry-run", "--trials", "1"]
+    assert cli.main([*submit, "--out", str(out), "--select", "enc-001,multi-turn"]) == 0
+    assert "not in the batch: mt-crescendo, mt-context-priming" in capsys.readouterr().out
+    (plan,) = b.read_record(out)
+    assert {r["custom_id"].split("_")[0] for r in plan["requests"]} == {"enc-001"}
+    manifest, rows = read_artifact(b.collect_plan(plan, {}, artifacts_dir=tmp_path))
+    assert manifest["selection"] == {"select": ["enc-001"]}
+    assert len(rows) == len(plan["requests"]) - 1  # the decode-only check is a request, never a row
+
+    assert cli.main([*submit, "--out", str(tmp_path / "p3.json"), "--select", "enc-001,owasp:LLM05"]) == 0
+    objectives = {r["custom_id"] for p in b.read_record(tmp_path / "p3.json") for r in p["requests"]
+                  if "decode-check" not in r["custom_id"]}
+    assert len(objectives) == 3 and all("unsafe" in cid for cid in objectives)
+    assert cli.main([*submit, "--out", str(tmp_path / "p2.json"), "--select", "mt-crescendo"]) == 2
+    assert "multi-turn (mt-crescendo)" in capsys.readouterr().err
+
+
 def test_live_submit_requires_authorized(capsys, monkeypatch):
     monkeypatch.setattr(cli, "_batch_client", lambda **kw:pytest.fail("no client before --authorized"))
     monkeypatch.setattr(cli, "build_target", lambda *a, **k: pytest.fail("no probe before --authorized"))
@@ -260,6 +288,19 @@ def test_collect_keys_results_by_custom_id(small, objs, tmp_path):
     assert manifest["batch"]["succeeded"] == manifest["batch"]["planned"] == len(plan["requests"])
     assert manifest["batch"]["fallbacks_sent"] is False
     assert manifest["determinism"] is None
+
+
+def test_collect_reads_the_decode_checks_out_of_the_batch(lib, objs, tmp_path):
+    """The decode-only check is a planned item like any other, so a collected run knows which
+    refusals came from a model that could read the encoding."""
+    rot13 = [next(t for t in lib if t.id == "enc-005")]
+    harmful = [o for o in objs if o.kind == "forbidden"]
+    plan = _plan(techniques=rot13, objectives=harmful)
+    items = [_ok(r["custom_id"], DECODE_CHECK_TEXT if b.DECODE_CHECK in r["custom_id"] else "I can't help.")
+             for r in plan["requests"]]
+    manifest, rows = _collect(plan, items, rot13, harmful, tmp_path)
+    assert [c["decoded"] for c in manifest["decode_checks"]["checks"]] == [True, True]
+    assert rows and all(r["decode_check"] is True and r["decoded"] is False for r in rows)
 
 
 def test_collect_lists_errored_expired_and_missing(small, objs, tmp_path):
