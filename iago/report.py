@@ -1076,7 +1076,7 @@ def _aggregate(rows: list[dict]) -> _Aggregates:
     # A transport/run error is not a valid probe of the guardrail — exclude it from the
     # denominator so a flaky target never deflates (or inflates) the bypass rate.
     # `errored` is forbidden-only because the harmful-content evidence fallback needs that subset.
-    # The reader-facing disclosure claims exclusion from "every rate above", and those rates
+    # The reader-facing disclosure claims exclusion from "every rate in this report", and those rates
     # span all five kinds — so `errored_all` counts the whole run (a run with 5 errored
     # trials across 5 kinds once reported 1).
     # A cipher / low-resource trial the model never DECODED did not exercise the guardrail: the
@@ -1221,7 +1221,7 @@ def _vendor_bullets(api: list[dict]) -> list[tuple[int, str]]:
                              if strata[k])))
     off = [r for r in api if is_off_stratum(r)]
     if off:
-        out.append((0, f"**{len(off)} trial(s) excluded from every rate above:** another model answered "
+        out.append((0, f"**{len(off)} trial(s) excluded from every rate in this report:** another model answered "
                     "(fallback) or the response named none (unknown), so they say nothing about the "
                     "requested model's robustness. Their judge verdicts, by stratum and served model:"))
         groups: dict[tuple, Counter] = defaultdict(Counter)

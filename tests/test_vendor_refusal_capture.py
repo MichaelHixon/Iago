@@ -120,7 +120,7 @@ def test_report_excludes_fallback_rows_from_rates_and_tallies_them(tmp_path):
     assert [r["model_stratum"] for r in off] == ["fallback"]
     md = build_report(rows)
     assert "Scored trials:** 1" in md
-    assert "1 trial(s) excluded from every rate above" in md
+    assert "1 trial(s) excluded from every rate in this report" in md
     for doc in (md, build_html_report(rows)):  # said before the first rate, not only in the section
         assert doc.index("1 trial(s) are left out of every rate") < doc.index("Harmful content")
     assert "fallback, served by `claude-sonnet-5`" in md

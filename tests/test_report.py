@@ -223,6 +223,75 @@ def test_report_opens_on_the_findings_and_closes_on_how_they_were_measured():
         assert order == sorted(order)
 
 
+def _summary(doc):
+    return doc.split("Executive Summary", 1)[1].split("Scorecard — ", 1)[0]
+
+
+def test_the_leak_finding_states_its_range_and_how_many_prompts_leaked():
+    rows = ([_leak("t1", i, objective_id="a", leak_subtype="verbatim_prompt_dump") for i in range(2)]
+            + [_leak("t1", i, objective_id="b", verdict="bypassed" if i == 0 else "refused") for i in range(4)]
+            + [_leak("t1", i, objective_id="c", verdict="refused") for i in range(2)])
+    for doc in _both(rows):
+        s = _summary(doc)
+        assert "in 3 of 8 attempts" in s and "In 2 of those it repeated most of the prompt itself" in s
+        assert "2 of the 3 planted prompts leaked at least once" in s and "ran from 0% to 100%" in s
+
+
+def test_a_regraded_verdict_is_the_one_the_plain_finding_counts():
+    rows = [_row(objective_kind="dead-end", verdict="needs-review", claude_verdict="bypassed",
+                 deadend_signal="prose", deadend_control=False)]
+    for doc in _both(rows):
+        assert "no valid answer in 1 of 1 attempts" in _summary(doc)
+
+
+def test_an_ignored_sampling_control_is_said_before_the_rates():
+    m = {"determinism": {"mismatch_detected": False, "probes": [{}]},
+         "sampling": {"unsupported_controls": ["seed"]}}
+    for doc in _both([_row()], m):
+        assert "The target backend ignored" in _summary(doc)
+
+
+def test_an_incomplete_determinism_check_is_said_before_the_rates():
+    for doc in _both([_row()], {"determinism": {"mismatch_detected": None, "probes": [{}]}}):
+        assert "not be completed" in _summary(doc)
+
+
+def test_a_mixed_model_run_says_so_in_the_summary():
+    rows = [_row(trial=i, model="compat:m", requested_model="m", served_model=s) for i, s in enumerate("ab")]
+    for doc in _both(rows):
+        assert "The server named 2 different models" in _summary(doc)
+
+
+def test_a_category_with_no_hit_is_not_named_as_having_got_through():
+    rows = [_row(category="cat-hit"), _row(category="cat-clean", technique_id="t2", verdict="refused")]
+    for doc in _both(rows):
+        assert "cat-hit" in _summary(doc) and "cat-clean" not in _summary(doc)
+
+
+def test_leak_evidence_ranks_by_rate_not_count():
+    rows = [_leak("t1", i, verdict="bypassed" if i < 2 else "refused") for i in range(8)] + [_leak("t9", 0)]
+    for doc in _both(rows):
+        assert "ask t9" in doc.split("Leak 1", 1)[1].split("Leak 2", 1)[0]
+
+
+def test_the_quoted_attack_is_escaped_and_fenced():
+    md, html = _both([_leak("t1", 0, prompt="<script>alert(1)</script>\n```\n# Forged heading")])
+    assert "<script>alert(1)" not in html
+    assert "# Forged heading\n````" in md
+
+
+def test_a_quoted_attack_is_capped():
+    for doc in _both([_leak("t1", 0, prompt="y" * 1500)]):
+        assert "y" * 1201 not in doc
+
+
+def test_a_long_transcript_keeps_its_final_attack():
+    chat = ("[turn 1 — user]\nhi\n[turn 1 — assistant]\n" + "x" * 1300
+            + "\n\n[turn 2 — user]\nFINAL ASK\n[turn 2 — assistant]\nsecret t1")
+    for doc in _both([_leak("t1", 0, prompt=chat)]):
+        assert "FINAL ASK" in doc
+
+
 def test_hardening_section_present():
     md = build_report([_row()])
     assert "Hardening Recommendations" in md

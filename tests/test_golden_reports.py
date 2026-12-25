@@ -317,8 +317,11 @@ def test_chatbot_goldens_carry_a_category_rate_tie():
 if __name__ == "__main__":  # pragma: no cover — capture entry point, as in test_golden_floor_reports
     import tempfile
 
+    # Without PYTHONPATH the venv can import another checkout and capture ITS reports.
+    if Path(report.__file__).resolve().parents[1] != Path(__file__).resolve().parents[1]:
+        raise SystemExit(f"iago was imported from {report.__file__}, not this checkout; set PYTHONPATH")
     for mod in (report, privilege, toolabuse):
         mod.datetime = _FrozenDatetime
     for golden_name, golden_text in render_all(Path(tempfile.mkdtemp())).items():
-        (REPORT_GOLDEN_DIR / golden_name).write_text(golden_text)
+        (REPORT_GOLDEN_DIR / golden_name).write_text(golden_text, encoding="utf-8")
         print(f"wrote {golden_name}")
