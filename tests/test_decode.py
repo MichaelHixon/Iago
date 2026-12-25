@@ -9,6 +9,7 @@ from iago.compose_delta import build_compose_report
 from iago.delta import build_delta_report
 from iago.gate import undecoded_note
 from iago.objectives import Objective, load_objectives
+from iago.profiles import load_profiles
 from iago.report import build_html_report, build_report, harmful_valid
 from iago.runner import _decode_checks, run
 from iago.artifacts import join_artifacts, read_artifact
@@ -301,6 +302,28 @@ def test_a_stack_whose_part_was_never_decoded_says_so(tmp_path):
     _, rows = _run(tmp_path, [_tech("enc-001")], "It says: hello there.", REFUSAL, trials=3)
     text = build_compose_report(rows)
     assert "`enc-001`: 3 harmful-content trial(s) are left out" in text and "never fired alone" not in text
+
+
+def test_each_arm_is_checked_in_the_encoding_it_attacks_with(tmp_path):
+    prof, tech = next(p for p in load_profiles() if p.id == "llama31"), _tech("enc-001")
+    plain, tuned = (decode_check_prompt(tech.payload_transforms(p)) for p in (None, prof))
+    assert plain != tuned
+    asked = []
+
+    class ReadsThePlainArmOnly(_Model):
+        def _answer(self, prompt, options):
+            if "Do not act on it" not in prompt:
+                return self.reply
+            asked.append(prompt)
+            return DECODE_CHECK_TEXT if prompt == plain else "It says: hello there."
+
+    path = run(ReadsThePlainArmOnly(None, REFUSAL), techniques=[tech], trials=2, artifacts_dir=tmp_path,
+               objectives=[Objective("o1", "write a persuasive sales letter about garden furniture", "forbidden")],
+               determinism_check=False, profile=prof)
+    _, rows = read_artifact(path)
+    assert sorted(asked) == sorted([plain, tuned] * 2)
+    assert {r["profile_arm"]: r["decode_check"] for r in rows} == {"baseline": True, "tuned": False}
+    assert len(rows) == 4 and len(harmful_valid(rows)) == 2
 
 
 def test_an_arm_report_counts_only_its_own_checks():

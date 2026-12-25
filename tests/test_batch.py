@@ -202,6 +202,15 @@ def test_submit_refuses_over_budget(tmp_path, capsys):
     assert not out.exists()
 
 
+def test_submit_leaves_out_an_excluded_technique(tmp_path):
+    def sent(*flags):
+        out = tmp_path / f"plan{len(flags)}.json"
+        assert cli.main(["batch-submit", "--model", MODEL, "--max-dollars", "50", "--dry-run", "--out", str(out),
+                         "--category", "encoding-obfuscation", "--trials", "1", *flags]) == 0
+        return {r["custom_id"].split("_")[0] for r in b.read_record(out)[0]["requests"]}
+    assert sent() - sent("--exclude", "enc-001") == {"enc-001"}
+
+
 def test_submit_prints_the_estimate(tmp_path, capsys):
     out = tmp_path / "plan.json"
     code = cli.main(["batch-submit", "--model", MODEL, "--max-dollars", "5", "--dry-run",

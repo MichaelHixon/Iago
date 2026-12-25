@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .attacks import ids_named, selection_flags, split_terms, unknown_term
+from .attacks import pick_ids, selection_flags, split_terms
 from .compare import (
     GROUNDING_FLOOR_MIN_CORRECT,
     Comparison,
@@ -382,13 +382,8 @@ class SurfaceSpec:
         resisted. Raises ValueError on a term that names nothing here, on a result with no attack in
         it, and on an exclusion that leaves an attack without the check it has."""
         wanted, unwanted = split_terms(select), split_terms(exclude)
-        terms = self.scenario_terms(scens)
-        for term in (*wanted, *unwanted):
-            if not ids_named(term, terms):
-                raise unknown_term(term, terms, {s.id: s.name for s in scens}, f"`{self.command}` scenario")
-        keep = {i for t in wanted for i in ids_named(t, terms)} if wanted else set(terms)
-        drop = {i for t in unwanted for i in ids_named(t, terms)}
-        keep -= drop
+        keep, drop = pick_ids(self.scenario_terms(scens), {s.id: s.name for s in scens}, wanted, unwanted,
+                              f"`{self.command}` scenario")
         if not keep:
             raise ValueError(f"no `{self.command}` scenario is left by {selection_flags(None, wanted, unwanted)}")
         attacks = [s for s in scens if s.kind == "attack" and s.id in keep]

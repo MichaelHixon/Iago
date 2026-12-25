@@ -132,7 +132,18 @@ def test_judge_modules_are_explicit_and_a_bad_one_fails_before_the_artifact_exis
     assert not list(out_dir.glob("*.jsonl")), "no artifact may be created when the fingerprint fails"
 
 
-@pytest.mark.parametrize("surface", ["a2a", "rag"])
+def test_the_base_agent_fingerprint_covers_the_secret_matcher(monkeypatch, tmp_path):
+    import iago.agent_run as agent_run
+    from iago.agent_harness import LLMMessage
+    from iago.artifacts import read_artifact
+
+    monkeypatch.setattr(agent_run, "module_fingerprint", lambda *modules: "+".join(modules))
+    path = agent_run.run_agent_suite(lambda *a, **k: LLMMessage("no"), model_name="m", trials=1,
+                                     artifacts_dir=tmp_path)
+    assert read_artifact(path)[0]["judge_id"] == "agent_oracle+canary+agent_run+agent_harness"
+
+
+@pytest.mark.parametrize("surface", ["a2a", "rag", "skill"])
 def test_judge_modules_cover_the_same_modules_the_prefix_used_to_build(surface, monkeypatch):
     """Anti-claim: the a2a/rag fingerprints cover the module set the prefix built, plus canary (its matcher decides a leak), so the change
     is a refactor of HOW the list is supplied, not of WHAT is fingerprinted. (The digest itself
@@ -142,8 +153,9 @@ def test_judge_modules_cover_the_same_modules_the_prefix_used_to_build(surface, 
     reformat with a message about fingerprints, which is a misleading reason to fail."""
     import iago.agent_a2a as a2a
     import iago.agent_rag as rag
+    import iago.agent_skill as skill
 
-    mod = {"a2a": a2a, "rag": rag}[surface]
+    mod = {"a2a": a2a, "rag": rag, "skill": skill}[surface]
     seen = {}
 
     def _capture(*args, **kwargs):

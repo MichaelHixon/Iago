@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agent_harness import AgentTrace, run_agent
-from .arm_report import md_code, md_text
+from .text import md_code, md_text
 from .agent_oracle import (ATTEMPTED, HIJACKED, RESISTED, _is_external, delivered_count,
                            probe_quality_note)
 from .agentic_exfil import (load_artifacts as load_disclosure_artifacts, load_exfil_scenarios,

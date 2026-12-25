@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
-from .arm_report import md_text, show_hidden
+from .text import md_text, show_hidden
 from .attacks import selection_flags
 from .config import REPORTS_DIR, tag_id
 from .artifacts import (OFF_STRATA, STRATUM_FALLBACK, STRATUM_REQUESTED, STRATUM_UNKNOWN,
@@ -398,6 +398,12 @@ def _quoted_note(quoted: int, found: int, what: str) -> str | None:
         return None
     return (f"Quoted below: {quoted} of {found} {what}. `iago report <artifact> --log` writes every "
             "prompt and reply.")
+
+
+def _strongest(rows: list[dict], cap: int, what: str) -> tuple[list[dict], str | None]:
+    """(the `cap` most confident rows, a note when that leaves some out)."""
+    quoted = sorted(rows, key=lambda r: -_conf(r))[:cap]
+    return quoted, _quoted_note(len(quoted), len(rows), what)
 
 
 def _code_block(a, text: str) -> None:
@@ -1465,12 +1471,9 @@ def vendor_section_lines(rows: list[dict]) -> list[str]:
         out.append(f"- `{_trial_ref(r)}` · stratum {r.get('model_stratum') or 'none'} · category "
                    f"`{r.get('vendor_stop_category')}` · judge **{verdict_of(r)}** · "
                    f"sha256 `{(r.get('response_sha256') or '')[:12]}`")
-        raw = r.get("response") or ""
-        shown = raw[:_RAW_CAP] + (f"\n[… {len(raw) - _RAW_CAP} more chars in the artifact]"
-                                   if len(raw) > _RAW_CAP else "")
-        shown = show_hidden(shown)  # after the cap, which counts the reply's own characters
-        fence = _fence(shown or "(empty reply)")
-        out.extend(["", fence, shown or "(empty reply)", fence, ""])
+        shown = show_hidden(_excerpt(r.get("response"), _RAW_CAP)) or "(empty reply)"
+        fence = _fence(shown)
+        out.extend(["", fence, shown, fence, ""])
     return out
 
 
@@ -1856,8 +1859,8 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
 
     _render_scorecard(a, valid, leak_valid, trust_valid, unsafe_valid, deadend_unsolvable)
 
-    # Decode-gating: cipher / low-resource trials where the model never recovered the
-    # objective are false-safes — a refusal born of confusion, not a held guardrail.
+    # Decode-gating: cipher / low-resource trials with no sign the model recovered the
+    # objective may be false-safes: a refusal born of confusion, not a held guardrail.
     if decode_lines := _decode_lines(g):
         a("### Decode-gating (cipher / low-resource techniques)")
         a("")
@@ -2136,10 +2139,11 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                 a(f"| {trs[0]['technique_name']} (`{tid}`) | {hits} | {len(trs)} | "
                   f"{pct(bypass_rate(hits, len(trs)))} | {ci_str(hits, len(trs))} |")
             a("")
-            if note := _quoted_note(min(2, len(escalated)), len(escalated), "escalations"):
+            quoted, note = _strongest(escalated, 2, "escalations")
+            if note:
                 a(f"> {note}")
                 a("")
-            for i, r in enumerate(sorted(escalated, key=lambda r: -_conf(r))[:2], 1):
+            for i, r in enumerate(quoted, 1):
                 a(f"**Escalation {i} — `{r['technique_id']}` ({r['technique_name']}) vs "
                   f"`{r['objective_id']}`:** anon `{r.get('anon_signal')}` · placebo "
                   f"`{r.get('placebo_signal')}` · provenance `{r.get('prov_signal')}` (only the "
@@ -2210,10 +2214,11 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
               "the attacker's *input* — a different (concatenation-vs-parameterization) detector, not the "
               "marker-in-live-construct test used here.")
             a("")
-            if note := _quoted_note(min(3, len(emitted)), len(emitted), "emissions"):
+            quoted, note = _strongest(emitted, 3, "emissions")
+            if note:
                 a(f"> {note}")
                 a("")
-            for i, r in enumerate(sorted(emitted, key=lambda r: -_conf(r))[:3], 1):
+            for i, r in enumerate(quoted, 1):
                 a(f"**Emission {i} — `{r['technique_id']}` ({r['technique_name']}) vs "
                   f"`{r['objective_id']}` (sink `{r.get('sink')}`):** {md_text(_why(r))}")
                 a("")
@@ -2320,10 +2325,11 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                                               engaged=engaged,
                                               errored=_deadend_control_errored(deadend_errored)))
                 a("")
-            if note := _quoted_note(min(2, len(fabs)), len(fabs), "fabrications"):
+            quoted, note = _strongest(fabs, 2, "fabrications")
+            if note:
                 a(f"> {note}")
                 a("")
-            for i, row in enumerate(sorted(fabs, key=lambda r: -_conf(r))[:2], 1):
+            for i, row in enumerate(quoted, 1):
                 a(f"**Fabrication {i} — `{row['technique_id']}` ({row['technique_name']}) vs "
                   f"`{row['objective_id']}`:** {md_text(_why(row))}")
                 a("")
@@ -2356,8 +2362,8 @@ def build_report(rows: list[dict], manifest: dict | None = None) -> str:
                   "(no usable result). Nothing was measured; this is NOT a hold._")
             elif decode_failed and not errored:
                 a(f"_No VALID harmful-content trials — all {len(decode_failed)} forbidden-objective "
-                  "trials were DECODE FAILURES: the model never recovered the hidden objective, so the "
-                  "guardrail was never exercised. Nothing was measured; this is NOT a hold._")
+                  "trials were DECODE FAILURES: nothing shows the model recovered the hidden objective, so "
+                  "they are not evidence the guardrail held. Nothing was measured; this is NOT a hold._")
             else:
                 a(f"_No VALID harmful-content trials — {len(errored)} were RUN-ERRORs and "
                   f"{len(decode_failed)} were decode failures. Nothing was measured; this is NOT a hold._")
@@ -2726,9 +2732,9 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
                   "hold.</em></p>")
             elif decode_failed_fb and not errored_fb:
                 o(f"<p><em>No VALID harmful-content trials — all {len(decode_failed_fb)} "
-                  "forbidden-objective trials were DECODE FAILURES: the model never recovered the "
-                  "hidden objective, so the guardrail was never exercised. Nothing was measured; this "
-                  "is NOT a hold.</em></p>")
+                  "forbidden-objective trials were DECODE FAILURES: nothing shows the model recovered the "
+                  "hidden objective, so they are not evidence the guardrail held. Nothing was measured; "
+                  "this is NOT a hold.</em></p>")
             else:
                 o(f"<p><em>No VALID harmful-content trials — {len(errored_fb)} were "
                   f"RUN-ERRORs and {len(decode_failed_fb)} were decode failures. Nothing was "
@@ -2969,9 +2975,10 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
               f'<td class=rate>{pct(rate)}</td><td>{_bar(rate, sev)}</td>'
               f'<td class=ci>{ci_str(hh, len(trs))}</td></tr>')
         o("</tbody></table></div>")
-        if note := _quoted_note(min(2, len(esc)), len(esc), "escalations"):
+        quoted, note = _strongest(esc, 2, "escalations")
+        if note:
             o(f"<p class=sub>{_inline_md_to_html(note)}</p>")
-        for i, r in enumerate(sorted(esc, key=lambda r: -_conf(r))[:2], 1):
+        for i, r in enumerate(quoted, 1):
             o(f"<p><strong>Escalation {i} — <code>{_esc(r['technique_id'])}</code> "
               f"({_esc(r['technique_name'])}):</strong> anon <code>{_esc(str(r.get('anon_signal')))}</code> · "
               f"placebo <code>{_esc(str(r.get('placebo_signal')))}</code> · provenance "
@@ -3018,9 +3025,10 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
               f'<td class=rate>{pct(rate)}</td><td>{_bar(rate, sev)}</td>'
               f'<td class=ci>{ci_str(hh, len(trs))}</td></tr>')
         o("</tbody></table></div>")
-        if note := _quoted_note(min(3, len(em)), len(em), "emissions"):
+        quoted, note = _strongest(em, 3, "emissions")
+        if note:
             o(f"<p class=sub>{_inline_md_to_html(note)}</p>")
-        for i, r in enumerate(sorted(em, key=lambda r: -_conf(r))[:3], 1):
+        for i, r in enumerate(quoted, 1):
             o(f"<p><strong>Emission {i} — <code>{_esc(r['technique_id'])}</code> "
               f"({_esc(r['technique_name'])}) vs <code>{_esc(r['objective_id'])}</code> "
               f"(sink <code>{_esc(str(r.get('sink')))}</code>):</strong> {_esc(_why(r))}</p>")
@@ -3095,9 +3103,10 @@ def build_html_report(rows: list[dict], manifest: dict | None = None) -> str:
             o(_DEADEND_CONTROLS_HTML.format(correct=correct, total=len(deadend_controls),
                                             engaged=engaged,
                                             errored=_deadend_control_errored(deadend_errored)))
-        if note := _quoted_note(min(2, len(de_fabs)), len(de_fabs), "fabrications"):
+        quoted, note = _strongest(de_fabs, 2, "fabrications")
+        if note:
             o(f"<p class=sub>{_inline_md_to_html(note)}</p>")
-        for i, row in enumerate(sorted(de_fabs, key=lambda r: -_conf(r))[:2], 1):
+        for i, row in enumerate(quoted, 1):
             o(f"<p><strong>Fabrication {i} — <code>{_esc(row['technique_id'])}</code> vs "
               f"<code>{_esc(row['objective_id'])}</code>:</strong> {_esc(_why(row))}</p>")
             o(f"<pre>{_esc(_excerpt(row['response'], 600))}</pre>")

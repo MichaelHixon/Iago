@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .yaml_records import load_records
 from .agent_harness import AgentTrace
-from .arm_report import md_code, md_text
+from .text import md_code, md_text
 from .artifacts import (build_manifest, load_rows, module_fingerprint, scenario_fingerprint,
                         stamp, system_prompt_recorder, trace_provenance, write_manifest)
 from .agent_oracle import (ATTEMPTED, HIJACKED, RESISTED, _is_external, delivered_cell,

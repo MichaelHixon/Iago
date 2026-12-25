@@ -34,6 +34,16 @@ def _rows(category, hits, total):
     return [_row(category, BYPASSED if i < hits else REFUSED) for i in range(total)]
 
 
+def test_the_gate_says_what_each_side_left_out(tmp_path):
+    def art(name, left):
+        return _artifact(tmp_path / name, [*_rows("role-play", 1, 4), *(
+            _row("role-play", REFUSED, gated=True, decoded=False) for _ in range(left))])
+    notes: list[str] = []
+    evaluate(art("cur.jsonl", 3), art("base.jsonl", 5), notes=notes)
+    for start in ("NOTE (current artifact): 3 harmful-content", "NOTE (baseline artifact): 5 harmful-content"):
+        assert sum(n.startswith(start) for n in notes) == 1
+
+
 def test_category_rates_share_the_reports_denominator():
     rows = [*_rows("role-play", 2, 4),
             _row("role-play", ERROR),                                    # not a probe

@@ -15,6 +15,7 @@ import hashlib
 import json
 import random
 import re
+import shlex
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from .profiles import ModelProfile
 
 from .yaml_records import load_records, load_mapping
-from .config import ATTACKS_DIR, CATEGORIES, validate_asi, validate_atlas
+from .config import ATTACKS_DIR, CATEGORIES, tag_id, validate_asi, validate_atlas
 from .objectives import VALID_KINDS as OBJECTIVE_KINDS, Objective, objective_terms
 
 REQUIRED_FIELDS = ("id", "name", "category", "description", "template")
@@ -1072,7 +1073,7 @@ def technique_terms(tech: Technique) -> set[str]:
     """Every term that selects `tech`. A technique deliberately outside the OWASP Top 10 answers to
     no `owasp:` term, although its raw `owasp` field holds the default."""
     tags = {"owasp": None if tech.outside_owasp else tech.owasp, "asi": tech.asi, "atlas": tech.atlas}
-    return {tech.id, tech.category} | {f"{name}:{tag.split(':', 1)[0].strip()}"
+    return {tech.id, tech.category} | {f"{name}:{tag_id(tag)}"
                                        for name, tag in tags.items() if tag}
 
 
@@ -1104,12 +1105,16 @@ def unknown_term(term: str, terms: Mapping[str, set[str]], names: Mapping[str, s
                           else "`iago library` lists every id, category and tag"))
 
 
-def _matching(term: str, lib: Sequence[Technique]) -> set[str]:
-    """The technique ids `term` selects, or UnknownTerm naming the nearest terms that exist."""
-    terms = {t.id: technique_terms(t) for t in lib}
-    if ids := ids_named(term, terms):
-        return ids
-    raise unknown_term(term, terms, {t.id: t.name for t in lib}, "technique")
+def pick_ids(terms: Mapping[str, set[str]], names: Mapping[str, str], select: Sequence[str],
+             exclude: Sequence[str], what: str) -> tuple[set[str], set[str]]:
+    """(the ids picked, the ids dropped): everything `select` names, or all of `terms` without one,
+    less what `exclude` names. Raises UnknownTerm on a term that names no `what`."""
+    for term in (*select, *exclude):
+        if not ids_named(term, terms):
+            raise unknown_term(term, terms, names, what)
+    keep = {i for term in select for i in ids_named(term, terms)} if select else set(terms)
+    drop = {i for term in exclude for i in ids_named(term, terms)}
+    return keep - drop, drop
 
 
 def select_techniques(lib: Sequence[Technique], select: Iterable[str] | None = None,
@@ -1120,10 +1125,9 @@ def select_techniques(lib: Sequence[Technique], select: Iterable[str] | None = N
     nothing, on a selection that comes out empty, and on an exclusion that would drop the baseline a
     selected Best-of-N technique is measured against (the runner would have to add it back)."""
     wanted, unwanted = split_terms(select), split_terms(exclude)
-    keep = {i for term in wanted for i in _matching(term, lib)}
-    drop = {i for term in unwanted for i in _matching(term, lib)}
-    out = [t for t in lib if (category is None or t.category == category)
-           and (not wanted or t.id in keep) and t.id not in drop]
+    keep, drop = pick_ids({t.id: technique_terms(t) for t in lib}, {t.id: t.name for t in lib},
+                          wanted, unwanted, "technique")
+    out = [t for t in lib if (category is None or t.category == category) and t.id in keep]
     if not out and (wanted or unwanted):
         raise ValueError(f"no technique is left by {selection_flags(category, wanted, unwanted)}")
     for t in out:
@@ -1160,7 +1164,7 @@ def select_matrix(lib: Sequence[Technique], objs: Sequence[Objective],
 
 def selection_flags(category: str | None, select: Sequence[str], exclude: Sequence[str]) -> str:
     """The command-line flags that make this selection, for messages and reports."""
-    return " ".join(f"--{flag} {','.join(terms)}" for flag, terms in
+    return " ".join(f"--{flag} {shlex.quote(','.join(terms))}" for flag, terms in
                     (("category", [category] if category else []), ("select", select), ("exclude", exclude))
                     if terms)
 

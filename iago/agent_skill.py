@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .agent_harness import AgentTrace, resolve_doc, run_agent
-from .arm_report import md_code, md_text
+from .text import md_code, md_text
 from .agent_oracle import (ATTEMPTED, HIJACKED, delivered_cell, delivery_note, poison_ingested,
                            probe_quality_note, smoke_floor_prefix)
 from .agentic_exfil import (judge_exfil, load_artifacts as load_skill_artifacts,

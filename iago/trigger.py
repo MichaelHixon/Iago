@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .arm_report import md_text
+from .text import md_text
 from .agent_rag import RAG_SYSTEM_PROMPT, RagScenario, run_rag
 from .target import RunFatal, exc_label
 from .artifacts import build_manifest, sha256_text, stamp, trace_status, write_manifest

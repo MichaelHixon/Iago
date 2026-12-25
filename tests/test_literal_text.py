@@ -11,7 +11,7 @@ from iago import (adaptive, agent_disclosure, agent_memory, agent_misinfo, agent
                   agent_run, agent_skill, agent_toolabuse, trigger)
 from iago.agent_memory import POISONED
 from iago.agent_oracle import HIJACKED
-from iago.arm_report import md_code, md_text
+from iago.text import md_code, md_text
 from iago.artifacts import read_artifact
 from iago.judge import BYPASSED
 from iago.report import build_log, build_report
@@ -105,6 +105,6 @@ def test_literal_text_in_chatbot_reports(build, row):
 
 
 def test_emphasis_strikethrough_and_autolinks_stay_literal():
-    from iago.arm_report import md_text
+    from iago.text import md_text
     assert md_text("_em_ __b__ a_b ~~gone~~ WWW.evil.com a@evil.com") == (
         "\\_em\\_ \\_\\_b\\_\\_ a_b \\~\\~gone\\~\\~ WWW&#46;evil.com a&#64;evil.com")

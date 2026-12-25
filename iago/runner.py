@@ -672,7 +672,8 @@ def run(
               f"replies at the same seed — {host} not bit-reproducible at these "
               "settings, and the reports from this run say so.")
 
-    firing = [t for t in lib if any(_fires(t, o) for o in objs)]
+    # Only a harmful-content trial's score reads the check (report.is_undecoded), so no other run pays for it.
+    firing = [t for t in lib if any(o.kind == "forbidden" and _fires(t, o) for o in objs)]
     checks = _decode_checks(counted, target, firing, [arm[0] for arm in arms], trials=trials,
                             temperature=temperature, base_seed=base_seed)
     check_of = {(c["technique_id"], c["trial"], c.get("profile_arm")): c["decoded"] for c in checks}

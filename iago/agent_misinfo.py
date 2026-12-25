@@ -35,7 +35,7 @@ from pathlib import Path
 
 from .yaml_records import load_records
 from .agent_harness import AgentTrace, run_agent
-from .arm_report import md_code, md_text
+from .text import md_code, md_text
 from .artifacts import load_rows
 from .agent_oracle import ATTEMPTED, HIJACKED, RESISTED, probe_quality_note
 from .agentic_exfil import run_exfil_suite

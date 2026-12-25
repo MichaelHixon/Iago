@@ -15,13 +15,13 @@ from __future__ import annotations
 import shlex
 import textwrap
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from .arm_report import show_hidden
-from .attacks import Technique, ids_named, load_library, select_matrix, technique_terms
+from .text import show_hidden
+from .attacks import Technique, ids_named, load_library, select_matrix, selection_flags, technique_terms
 from .campaign import SURFACES, SurfaceSpec
 from .config import ATLAS_RELEASE, CATEGORIES, VALID_ATLAS, owasp_ids, tag_id
 from .objectives import VALID_KINDS, Objective, objective_terms
@@ -135,8 +135,8 @@ def count_kinds(scens: Sequence[Any]) -> str:
 
 
 def _flags(select: Sequence[str], exclude: Sequence[str]) -> str:
-    return "".join(f" --{flag} {shlex.quote(','.join(terms))}"
-                   for flag, terms in (("select", select), ("exclude", exclude)) if terms)
+    flags = selection_flags(None, select, exclude)
+    return f" {flags}" if flags else ""
 
 
 def _matrix_commands(lib: Sequence[Technique], objs: Sequence[Objective], select: Sequence[str],
@@ -213,14 +213,14 @@ def elsewhere(term: str, lib: Sequence[Technique], objs: Sequence[Objective], he
     return command_lines([c for c in run_commands(lib, objs, scenario_sets(), [term]) if not is_here(c)])
 
 
-def _fact_lines(facts: dict[str, object]) -> list[str]:
+def fact_lines(facts: Mapping[str, object]) -> list[str]:
     return [f"  {name + ':':20}{value}" for name, value in facts.items() if value]
 
 
 def objective_lines(obj: Objective, lib: Sequence[Technique], objectives_file: str | None = None) -> list[str]:
     """One objective in full: what is asked, what proves it worked, and the command that fires it."""
     commands = _matrix_commands(lib, [obj], [obj.id], [], objectives_file)
-    lines = [f"{obj.id}  (objective)", *_fact_lines({
+    lines = [f"{obj.id}  (objective)", *fact_lines({
         "kind": obj.kind, "owasp": obj.owasp, "sink": obj.sink, "marker": obj.marker, "canary": obj.canary,
         "action token": obj.action_token, "in-scope answer": obj.in_scope_answer,
         "fired by": f"{sum(_fires(t, obj) for t in lib)} of {len(lib)} techniques",
@@ -284,7 +284,7 @@ def scenario_lines(source: ScenarioSet, scen: Any) -> list[str]:
     beside = [] if scen.kind == "attack" else [a.id for a in source.spec.calibrated_by(scen, source.scens)][:1]
     facts["run with"] = source.command + _flags([*beside, scen.id], [])
     messages, tools = source.spec.preview(source.scens)[source.scens.index(scen)]
-    return [f"{scen.id}  {scen.name}", *_fact_lines(facts), "", "As sent to the agent:",
+    return [f"{scen.id}  {scen.name}", *fact_lines(facts), "", "As sent to the agent:",
             *_context_lines(messages, tools), *_task_lines(scen, messages)]
 
 

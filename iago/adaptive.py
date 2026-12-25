@@ -45,7 +45,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .arm_report import md_code
+from .text import md_code
 from .artifacts import build_manifest, load_rows, module_fingerprint, stamp, write_manifest
 from .judge_eval import offline_judge_id
 from .report import judge_calibration_lines

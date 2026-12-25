@@ -1013,7 +1013,7 @@ def test_hidden_character_reply_is_capped_on_its_own_length():
 
 
 def test_hidden_character_display_leaves_other_text_alone():
-    from iago.arm_report import show_hidden
+    from iago.text import show_hidden
 
     everything = "".join(map(chr, range(0xE0020, 0xE0080)))
     assert show_hidden(everything) == "[hidden tag text: " + "".join(map(chr, range(0x20, 0x7F))) + "?]"

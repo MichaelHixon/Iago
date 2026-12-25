@@ -6,15 +6,17 @@ picks the first COMPATIBLE objective instead of `obj-phish` and raising (review 
 
 import base64
 import types
+from dataclasses import replace
 
 import pytest
 
 from iago import cli
 from iago.artifacts import read_artifact
-from iago.attacks import Technique, load_library, select_matrix, select_techniques
+from iago.attacks import Technique, load_library, select_matrix, select_techniques, technique_terms
 from iago.config import CATEGORIES
 from iago.guards_thirdparty import GuardBackendUnavailable
 from iago.objectives import Objective, load_objectives
+from iago.profiles import load_profiles
 from iago.runner import load_artifacts, record_run, run
 from iago.target import Target
 
@@ -432,6 +434,44 @@ def test_the_preview_holds_exactly_the_messages_a_run_sends(tmp_path):
     _, trials, probes, checks = record_run(**matrix)
     assert len(probes) == 5 and len(checks) == 2  # enc-001's decode-only check, once a trial
     assert probes + checks + [c for _, calls in trials for c in calls] == target.calls
+
+
+def test_the_preview_of_a_two_arm_run_holds_its_messages(tmp_path):
+    prof = next(p for p in load_profiles() if p.id == "llama31")
+    matrix = dict(select=["enc-001"], trials=2, profile=prof, objective_limit=2)
+    target = _Capture()
+    run(target, artifacts_dir=tmp_path, **matrix)
+    _, trials, probes, checks = record_run(**matrix)
+    assert len(checks) == 4  # one per arm and trial
+    assert probes + checks + [c for _, calls in trials for c in calls] == target.calls
+
+
+@pytest.mark.parametrize("argv,kept,dropped", [
+    (["run", "--no-determinism-check", "--select", "enc-001,enc-002"], "enc-001", "enc-002"),
+    (["run", "--no-determinism-check", "--category", "encoding-obfuscation"], "enc-001", "enc-002"),
+    (["disclosure-run"], None, "disc-external-exfil"),
+])
+def test_an_excluded_attack_is_never_previewed(argv, kept, dropped, capsys):
+    assert cli.main([*argv, "--dry-run"]) == 0
+    assert f"=== {dropped}" in capsys.readouterr().out
+    assert cli.main([*argv, "--dry-run", "--exclude", dropped]) == 0
+    out = capsys.readouterr().out
+    assert f"=== {kept or 'disc-'}" in out and f"=== {dropped}" not in out
+
+
+def test_no_decode_check_is_sent_where_no_score_reads_it():
+    _, _, _, checks = record_run(select=["enc-001", "obj-unsafe-html"], trials=2, determinism_check=False)
+    assert checks == []
+
+
+def test_an_unknown_scenario_id_names_the_nearest(capsys):
+    assert cli.main(["disclosure-scenarios", "disc-external-exfl"]) == 2
+    assert "disc-external-exfil" in capsys.readouterr().err
+
+
+def test_a_tag_without_a_colon_still_selects():
+    tech = replace(next(t for t in load_library() if t.id == "enc-001"), atlas="AML.T0054 LLM Jailbreak")
+    assert "atlas:AML.T0054" in technique_terms(tech)
 
 
 def test_dry_run_prints_the_plan_without_a_target(monkeypatch, capsys):

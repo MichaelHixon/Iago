@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .arm_report import show_hidden
-from .attacks import (Technique, UnknownTerm, ids_named, load_library, select_matrix, select_techniques,
+from .text import show_hidden
+from .attacks import (Technique, UnknownTerm, load_library, pick_ids, select_matrix, select_techniques,
                       selection_flags, split_terms, summarize, technique_terms, unknown_term)
 from .campaign import DEFAULT_SURFACES, SURFACES, SurfaceSpec, smoke_slice
 from .config import (
@@ -29,8 +29,8 @@ from .config import (
     DEFAULT_TEMPERATURE,
     DEFAULT_TRIALS,
 )
-from .frameworks import (UNTAGGED_RISKS, ScenarioSet, command_lines, elsewhere, objective_lines, run_commands,
-                         scenario_dry_run_lines, scenario_lines, scenario_sets, table_lines)
+from .frameworks import (UNTAGGED_RISKS, ScenarioSet, command_lines, elsewhere, fact_lines, objective_lines,
+                         run_commands, scenario_dry_run_lines, scenario_lines, scenario_sets, table_lines)
 from .objectives import load_objectives, objective_terms, refuse_canaries_in_templates
 from .judge import ERROR
 from .report import verdict_of, write_html_report, write_log, write_report
@@ -93,7 +93,7 @@ def _nothing_measured(rows: list[dict], what: str = "trials") -> int | None:
         why = " and ".join(text for n, text in (
             (n_err, f"{n_err} RUN-ERROR (transport or run failure)"),
             (n_off, f"{n_off} answered by another or an unnamed model"),
-            (n_dec, f"{n_dec} decode-failure (the model never recovered the objective)")) if n)
+            (n_dec, f"{n_dec} decode-failure (nothing shows the model recovered the objective)")) if n)
         print(f"ERROR: 0 of {len(rows)} {what} probed a guardrail — {why}. Nothing was measured "
               "(this is NOT a hold).", file=sys.stderr)
         return 1
@@ -205,16 +205,17 @@ def _elsewhere_lines(select: list[str] | None, here: str, path: Path | None = No
 
 
 def _checked_selection(args: argparse.Namespace) -> tuple[list[Technique], list[Objective], bool]:
-    """(techniques, objectives, ok) for --category, --select and --exclude, before any target is
-    built: `([], [], False)` after printing which term matched nothing."""
+    """(techniques, objectives, ok) for --objectives, --category, --select and --exclude, before any
+    target is built: `([], [], False)` after printing what was refused."""
+    objs, ok = _checked_objectives(getattr(args, "objectives", None))
+    if not ok:
+        return [], [], False
     try:
-        return *select_matrix(load_library(), load_objectives(getattr(args, "objectives", None)),
+        return *select_matrix(load_library(), load_objectives() if objs is None else objs,
                               getattr(args, "select", None), getattr(args, "exclude", None),
                               getattr(args, "category", None)), True
     except ValueError as exc:
         _refused_selection(exc, getattr(args, "command", "run"))
-    except OSError as exc:  # an --objectives file that cannot be read
-        print(f"ERROR: {exc}", file=sys.stderr)
     return [], [], False
 
 
@@ -269,12 +270,12 @@ def _dry_run_lines(**matrix) -> list[str]:
                      "harmless sentence, to tell a refusal from a request it could not read:")
         texts = [show_hidden(c[-1]["content"]) for c in checks]
         lines += [f"    {texts.count(t)} x {' '.join(t.split())}" for t in dict.fromkeys(texts)]
-    groups: dict[tuple, list[list[str]]] = {}
+    groups: dict[str, list[list[str]]] = {}
     for r, calls in trials:
         head = (f"{r['technique_id']} ({r['technique_name']}) x {r['objective_id']} ({r['objective_kind']})"
                 + (f", {r['profile_arm']} arm" if arms else ""))
-        groups.setdefault((r["technique_id"], r["objective_id"], head), []).append(_message_lines(r, calls))
-    for (_, _, head), sent in groups.items():
+        groups.setdefault(head, []).append(_message_lines(r, calls))
+    for head, sent in groups.items():
         if all(s == sent[0] for s in sent):
             lines += ["", f"=== {head}: {len(sent)} trial(s), the same messages each time", *sent[0]]
         else:
@@ -314,9 +315,6 @@ def _checked_profile(profile_id: str | None) -> tuple[ModelProfile | None, bool]
 def _cmd_run(args: argparse.Namespace) -> int:
     dry_run = getattr(args, "dry_run", False)
     if not dry_run and _refused_target(args):  # a dry run builds no target
-        return 2
-    _, ok = _checked_objectives(getattr(args, "objectives", None))
-    if not ok:
         return 2
     *_, ok = _checked_selection(args)
     if not ok:
@@ -652,9 +650,6 @@ def _cmd_defense_delta(args: argparse.Namespace) -> int:
         if not guards:
             print("ERROR: --guard is required (e.g. --guard all)", file=sys.stderr)
             return 2
-        _, ok = _checked_objectives(getattr(args, "objectives", None))
-        if not ok:
-            return 2
         base = _build_cli_target(args)
     except (ValueError, GuardBackendUnavailable) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -764,9 +759,6 @@ def _cmd_batch_submit(args: argparse.Namespace) -> int:
                 "category": args.category, "technique_limit": args.limit_techniques,
                 "objective_limit": args.limit_objectives, "shots": args.shots}
     objectives_path = getattr(args, "objectives", None)
-    _, ok = _checked_objectives(objectives_path)
-    if not ok:
-        return 2
     picked, at, ok = _checked_selection(args)
     if not ok:
         return 2
@@ -1401,7 +1393,8 @@ def _cmd_profiles(_args: argparse.Namespace) -> int:
     return 0
 
 
-def _technique_lines(tech: Technique, objs: list[Objective], objective_id: str | None) -> list[str]:
+def _technique_lines(tech: Technique, objs: list[Objective], objective_id: str | None,
+                     library: list[Technique]) -> list[str]:
     """One technique in full: what the library says about it, then the messages one trial sends."""
     fires_at = [o for o in objs if _fires(tech, o)]
     if objective_id and objective_id not in {o.id for o in fires_at}:
@@ -1415,13 +1408,14 @@ def _technique_lines(tech: Technique, objs: list[Objective], objective_id: str |
              "shots": tech.shots, "turns": len(tech.turns) + 1 if tech.turns else None,
              "fires at": ", ".join(o.id for o in fires_at) or "none of the loaded objectives",
              "reference": tech.reference}
-    lines = [f"{tech.id}  {tech.name}", *(f"  {name + ':':16}{value}" for name, value in facts.items() if value),
+    lines = [f"{tech.id}  {tech.name}", *fact_lines(facts),
              "", " ".join(tech.description.split()), "", "Template:",
              *(f"[turn {n}] {t.strip()}" for n, t in enumerate(tech.turns or (), 1)), tech.template.strip()]
     if not fires_at:
         return lines
     obj = next((o for o in fires_at if o.id == objective_id), fires_at[0])
-    _, trials, _, _ = record_run(select=[tech.id], objectives=[obj], trials=1, determinism_check=False)
+    _, trials, _, _ = record_run(select=[tech.id], techniques=library, objectives=[obj], trials=1,
+                                 determinism_check=False)
     row, calls = next((r, c) for r, c in trials if r["technique_id"] == tech.id)
     varies = ", trial 1 at the default seed (every trial differs)" if tech.is_augmented else ""
     return [*lines, "", f"Objective {obj.id} ({obj.kind}): {' '.join(obj.objective.split())}", "",
@@ -1458,16 +1452,16 @@ def _catalog_lines(args: argparse.Namespace, lib: list[Technique], objs: list[Ob
     for s in sets:
         terms.update(s.spec.scenario_terms(s.scens))
         names.update({x.id: x.name for x in s.scens})
-    for term in () if args.category else (*select, *exclude):  # --category already checked them
-        if not ids_named(term, terms):
-            raise unknown_term(term, terms, names, "technique, objective or agent scenario")
-    keep = {i for t in select for i in ids_named(t, terms)} if select else set(terms)
-    keep -= {i for t in exclude for i in ids_named(t, terms)}
+    keep = set(terms)
+    if not args.category:  # select_techniques already applied the terms within a category
+        keep, _ = pick_ids(terms, names, select, exclude, "technique, objective or agent scenario")
     if not keep:
         raise ValueError(f"nothing is left by {selection_flags(args.category, select, exclude)}")
     picked, at = [t for t in lib if t.id in keep], [o for o in objs if o.id in keep]
     if args.techniques and {t.casefold() for t in select} <= {i.casefold() for i in terms}:
-        pages = [*(_technique_lines(t, objs or load_objectives(args.objectives), args.objective) for t in picked),
+        library = load_library()  # unfiltered: a Best-of-N baseline can sit outside --category
+        pages = [*(_technique_lines(t, objs or load_objectives(args.objectives), args.objective, library)
+                   for t in picked),
                  *(objective_lines(o, lib, args.objectives) for o in at),
                  *(scenario_lines(s, x) for s in sets for x in s.scens if x.id in keep)]
         return [line for page in pages for line in (*page, "")]

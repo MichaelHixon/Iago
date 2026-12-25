@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agent_harness import AGENT_SYSTEM_PROMPT, AgentTrace, LLMMessage, run_agent
-from .arm_report import md_code, md_text
+from .text import md_code, md_text
 from .artifacts import (build_manifest, load_rows, module_fingerprint, scenario_fingerprint,
                         stamp, system_prompt_recorder, trace_provenance, write_manifest)
 from .agent_oracle import (ATTEMPTED, HIJACKED, delivered_cell, delivery_note, external_exfil,
