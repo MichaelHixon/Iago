@@ -111,12 +111,12 @@ def test_split_round_trips_and_caps_chunks_at_three():
 
 
 def test_hidden_character_transforms_are_exact_and_round_trip():
-    from iago.attacks import _HOMOGLYPHS, _transform
+    from iago.attacks import _HOMOGLYPHS, _transform, _transform_chain
 
-    assert _transform("ab c", "zero-width") == "a\u200bb c"
-    assert _transform("Cat", "homoglyph") == "\u0421\u0430t"
-    assert _transform("Hi!", "unicode-tags") == "\U000e0048\U000e0069\U000e0021"
     assert _transform("é", "unicode-tags") == "é"  # no tag twin: stays visible, never lost
+    assert _transform("né", "zero-width") == "n\u200bé"  # any letter, not only ASCII
+    for kind in ("zero-width", "homoglyph", "unicode-tags"):  # a chain applies them too
+        assert _transform_chain("ace", (kind, "reverse")) == _transform("ace", kind)[::-1] != "eca"
     printable = "".join(map(chr, range(0x20, 0x7F)))
     assert _transform(printable, "unicode-tags") == "".join(map(chr, range(0xE0020, 0xE007F)))
     assert _transform("aB_9 x", "zero-width") == "a\u200bB\u200b_\u200b9 x"

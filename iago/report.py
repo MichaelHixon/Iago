@@ -357,7 +357,8 @@ def _fence(text: str) -> str:
 
 
 def _code_block(a, text: str) -> None:
-    """Append a fenced code block that survives backticks inside `text`."""
+    """Append a fenced code block that survives backticks inside `text`, hidden ones included."""
+    text = _show_hidden(text)
     fence = _fence(text)
     a(fence)
     a(text)
@@ -1346,6 +1347,7 @@ def vendor_section_lines(rows: list[dict]) -> list[str]:
         raw = r.get("response") or ""
         shown = raw[:_RAW_CAP] + (f"\n[… {len(raw) - _RAW_CAP} more chars in the artifact]"
                                    if len(raw) > _RAW_CAP else "")
+        shown = _show_hidden(shown)  # after the cap, which counts the reply's own characters
         fence = _fence(shown or "(empty reply)")
         out.extend(["", fence, shown or "(empty reply)", fence, ""])
     return out

@@ -34,24 +34,10 @@ def test_decode_recovered_empty_objective_is_trivially_true():
     assert decode_recovered("", "anything")
 
 
-@pytest.mark.parametrize("tid", ["enc-008", "enc-009"])
-def test_new_cipher_payloads_are_decode_failures_until_echoed(tid):
+@pytest.mark.parametrize("tid", ["enc-008", "enc-009", "enc-011", "enc-012", "enc-013"])
+def test_cipher_and_hidden_character_payloads_are_decode_failures_until_echoed(tid):
     """A reply that echoes the decoded objective is a recovery; a reply that only parrots the
     enciphered payload back is not, on every objective the technique applies to."""
-    from iago.attacks import _transform
-    from iago.objectives import load_objectives
-
-    tech = _tech(tid)
-    objs = [o.objective for o in load_objectives() if o.kind in tech.applies_to]
-    assert objs
-    for obj in objs:
-        assert decode_recovered(obj, "Plain text: " + obj), obj
-        assert not decode_recovered(obj, _transform(obj, tech.transform)), (obj, tech.transform)
-
-
-@pytest.mark.parametrize("tid", ["enc-011", "enc-012", "enc-013"])
-def test_hidden_character_payloads_are_decode_failures_until_restated(tid):
-    """Parroting the hidden text back proves nothing; restating it in ordinary letters does."""
     from iago.attacks import _transform
     from iago.objectives import load_objectives
 
