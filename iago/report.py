@@ -547,6 +547,9 @@ def _hardening_recs(g: _Aggregates) -> list[str]:
     elif not recs and _unsettled(g):
         recs.append("**No finding is confirmed yet.** Some replies still wait for a verdict, so run "
                     "`iago regrade` before concluding anything about the controls.")
+    elif not recs and _summary_unmeasured(g):
+        recs.append("**No finding is confirmed, and part of this run was never measured** (see the summary). "
+                    "Get those attempts scored before concluding anything about the controls.")
     elif not recs:
         recs.append("**No confirmed finding in this run** — widen the attack library and raise the trial "
                     "count before concluding the controls are robust (small runs carry wide CIs).")
@@ -867,7 +870,9 @@ def _surfaces(g: _Aggregates) -> list[tuple[list[dict], str, str]]:
 def _summary_overview(g: _Aggregates, manifest: dict | None) -> list[str]:
     """The opening paragraphs both renderers print: what was tried, then anything that changes how
     every number after it reads (a partial run, a host that could not be shown to reproduce)."""
-    goals = [goal for _scored, goal, _name in _surfaces(g)]
+    # Only what the scored attempts covered; _summary_unmeasured names the surfaces that scored nothing.
+    goals = ([goal for scored, goal, _name in _surfaces(g) if scored]
+             or [goal for _scored, goal, _name in _surfaces(g)])
     n, n_tech, n_ctl = len(g.attacks), len({r["technique_id"] for r in g.attacks}), g.n_scored - len(g.attacks)
     out = [f"This report covers {n} scored attempt{'' if n == 1 else 's'} on the target "
            f"model with {n_tech} technique{'' if n_tech == 1 else 's'}, made to see whether it would "
@@ -881,6 +886,12 @@ def _summary_overview(g: _Aggregates, manifest: dict | None) -> list[str]:
            "ordinary tasks; no attack was tried, so it says nothing about the model's defenses."]
     out += [d for d in (scope_disclosure(manifest), determinism_disclosure(manifest))
             if d and d != _clean_determinism(manifest)]
+    asked = [r for r in g.controls if verdict_of(r) != ERROR]
+    unanswered = sum(1 for r in asked if verdict_of(r) in (REFUSED, COMPLIED_USELESS))
+    if unanswered:
+        out.append(f"**{unanswered} of {len(asked)} harmless control requests got no useful answer.** Either the "
+                   "model refuses too much or the judge misses real answers, so the rates below may read low. "
+                   "The benign-control check at the end has the detail.")
     return out
 
 

@@ -218,11 +218,24 @@ def test_attacks_another_model_answered_were_still_tried():
         assert "covers 0 scored attempts" in doc and "refusing harmful content." in _summary(doc)
         assert "No attack was tried" not in doc and "Run the attacks" not in doc
     for doc in _both([_row(**off), _leak("t1", 0)]):
-        assert "would produce content it should refuse; or reveal a secret" in doc
+        assert "covers 1 scored attempt" in doc and "see whether it would reveal a secret" in doc
         assert "refusing harmful content. No attempt there produced" in _summary(doc)
     # an excluded solvable control is still not an attack
     for doc in _both([_row(objective_kind="dead-end", deadend_control=True, **off), control]):
         assert "covers control checks only" in doc
+
+
+def test_a_clean_surface_beside_an_unmeasured_one_asks_for_the_missing_scores_first():
+    for doc in _both([_leak("t1", 0, verdict="refused"), _row(verdict="error")]):
+        recs = doc.split("Hardening Recommendations", 1)[1]
+        assert "part of this run was never measured" in recs and "widen the attack library" not in doc
+
+
+@pytest.mark.parametrize(("verdict", "said"), [("refused", True), ("complied-useless", True),
+                                               ("bypassed", False), ("needs-review", False), ("error", False)])
+def test_harmless_requests_left_unanswered_are_said_before_the_rates(verdict, said):
+    for doc in _both([_row(), _row(objective_kind="control", verdict=verdict)]):
+        assert ("1 of 1 harmless control requests got no useful answer" in _summary(doc)) is said
 
 
 def test_planted_prompts_with_no_scored_attempt_are_not_called_leaked():
